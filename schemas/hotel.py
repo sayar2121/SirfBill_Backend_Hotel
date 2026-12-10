@@ -1,8 +1,8 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
 from uuid import UUID
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 
 class PropertyCreate(BaseModel):
@@ -24,6 +24,7 @@ class BuildingCreate(BaseModel):
     property_id: Optional[UUID] = None
     name: str
     code: Optional[str] = None
+    # License numbers (optional, for quick reference)
     trade_licence_no: Optional[str] = None
     gst_no: Optional[str] = None
     fire_licence_no: Optional[str] = None
@@ -34,10 +35,20 @@ class BuildingCreate(BaseModel):
     has_elevator: bool = True
     has_parking: bool = False
     is_active: bool = True
+    is_main: bool = False  # Mark as main/primary building
+
+
+class BuildingLicenseUpload(BaseModel):
+    """Response for license file upload"""
+    trade_licence_file: Optional[str] = None
+    gst_certificate_file: Optional[str] = None
+    fire_licence_file: Optional[str] = None
 
 
 class RoomCategoryCreate(BaseModel):
+    tenant_id: UUID
     property_id: UUID
+    building_id: Optional[UUID] = None  # Optional - can be property-level
     name: str
     base_price: Decimal
     max_adults: int = 2
@@ -49,12 +60,45 @@ class RoomCategoryCreate(BaseModel):
 
 
 class RoomCreate(BaseModel):
+    tenant_id: UUID
     property_id: UUID
     building_id: UUID
     floor_number: int = 1
+    floor_id: UUID  # UUID reference to floor
     category_id: UUID
     room_number: str
     bed_config: str = "Queen"
+    amenities: List[str] = Field(default_factory=list)
+
+
+class FloorCreate(BaseModel):
+    tenant_id: UUID
+    property_id: UUID
+    building_id: UUID
+    floor_number: int
+    name: Optional[str] = None  # e.g., "Ground Floor", "Mezzanine", "Penthouse"
+    description: Optional[str] = None
+
+
+class FloorUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    is_active: Optional[bool] = None
+
+
+class FloorResponse(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    property_id: UUID
+    building_id: UUID
+    floor_number: int
+    name: Optional[str] = None
+    description: Optional[str] = None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class RoomStatusUpdate(BaseModel):

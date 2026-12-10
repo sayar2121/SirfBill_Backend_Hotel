@@ -1,7 +1,6 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, APIRouter
 from fastapi.middleware.cors import CORSMiddleware
-from strawberry.fastapi import GraphQLRouter
 from fastapi.staticfiles import StaticFiles
 import os
 
@@ -619,7 +618,68 @@ async def lifespan(app: FastAPI):
     yield
     # Cleanup when app stops
 
+from fastapi.openapi.utils import get_openapi
+
+def custom_openapi():
+    if app.openapi_schema:
+        return app.openapi_schema
+    openapi_schema = get_openapi(
+        title="SirfBill Hotel Backend",
+        version="1.0.0",
+        description="Hotel Management API with role-based authentication",
+        routes=app.routes,
+    )
+    # Don't add global security - let each endpoint define its own
+    # openapi_schema["security"] = [{"BearerAuth": []}]
+    openapi_schema["components"]["securitySchemes"] = {
+        "HTTPBearer": {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT",
+            "description": "Standard JWT token for all authenticated users"
+        },
+        "HotelAdminAuth": {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT",
+            "description": "Hotel Admin / Property Owner - Full property access"
+        },
+        "BuildingManagerAuth": {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT",
+            "description": "Building Manager - Building-level access"
+        },
+        "FrontDeskAuth": {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT",
+            "description": "Front Desk Staff - Reservations, check-in/out, guest services"
+        },
+        "HousekeepingAuth": {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT",
+            "description": "Housekeeping Staff - Room status, cleaning schedules"
+        },
+        "InventoryAuth": {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT",
+            "description": "Inventory Staff - Stock management, supplies"
+        },
+        "AccountsAuth": {
+            "type": "http",
+            "scheme": "bearer",
+            "bearerFormat": "JWT",
+            "description": "Accounts Staff - Billing, payments, folios"
+        }
+    }
+    app.openapi_schema = openapi_schema
+    return app.openapi_schema
+
 app = FastAPI(title="SirfBill Hotel Backend", lifespan=lifespan)
+app.openapi = custom_openapi
 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -725,6 +785,8 @@ app.include_router(app_version_router)
 
 # --- Hotel & Core Routers ---
 from routes.service_plans import router as service_plans_router
+from routes.restaurant_subscriptions import router as restaurant_subscriptions_router
+from routes.hardware import router as hardware_router
 from routes.hotel_pms import router as hotel_pms_router
 from routes.hotel_operations import router as hotel_operations_router
 from routes.hotel_finance import router as hotel_finance_router
@@ -733,6 +795,8 @@ from routes.hotel_staff import router as hotel_staff_router
 from routes.hotel_pricing import router as hotel_pricing_router
 
 app.include_router(service_plans_router)
+app.include_router(restaurant_subscriptions_router)
+app.include_router(hardware_router)
 app.include_router(hotel_pms_router)
 app.include_router(hotel_operations_router)
 app.include_router(hotel_finance_router)

@@ -145,6 +145,53 @@ def get_restaurant_kitchen(current_user: User = Depends(get_current_user)) -> Us
     """Allows KITCHEN staff, MANAGER, OWNER, or ADMIN for KOT status updates."""
     return require_restaurant_roles(["KITCHEN", "MANAGER", "OWNER", "ADMIN"])(current_user)
 
+# --- Hotel Role Dependencies ---
+HOTEL_ROLES = ["HOTEL_ADMIN", "BUILDING_MANAGER", "FRONT_DESK", "HOUSEKEEPING", "INVENTORY", "ACCOUNTS", "SECURITY", "MAINTENANCE", "BELL_DESK", "CONCIERGE"]
+
+def require_hotel_roles(allowed_roles: list[str]):
+    """
+    Dependency factory to enforce hotel-specific role access (case-insensitive).
+    """
+    allowed_upper = [r.upper() for r in allowed_roles]
+    def role_checker(current_user: User = Depends(get_current_user)) -> User:
+        user_role = (current_user.role or "").upper()
+        if user_role not in allowed_upper and user_role not in ["ADMIN", "OWNER", "SUPER_ADMIN"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access forbidden. Required hotel role in: {allowed_roles}"
+            )
+        return current_user
+    return role_checker
+
+def get_hotel_admin(current_user: User = Depends(get_current_user)) -> User:
+    """Hotel Admin / Property Owner - Full property access"""
+    return require_hotel_roles(["HOTEL_ADMIN"])(current_user)
+
+def get_building_manager(current_user: User = Depends(get_current_user)) -> User:
+    """Building Manager - Building-level access"""
+    return require_hotel_roles(["BUILDING_MANAGER"])(current_user)
+
+def get_front_desk(current_user: User = Depends(get_current_user)) -> User:
+    """Front Desk Staff - Reservations, check-in/out, guest services"""
+    return require_hotel_roles(["FRONT_DESK", "BUILDING_MANAGER", "HOTEL_ADMIN"])(current_user)
+
+def get_housekeeping(current_user: User = Depends(get_current_user)) -> User:
+    """Housekeeping Staff - Room status, cleaning schedules"""
+    return require_hotel_roles(["HOUSEKEEPING", "BUILDING_MANAGER", "HOTEL_ADMIN"])(current_user)
+
+def get_inventory_staff(current_user: User = Depends(get_current_user)) -> User:
+    """Inventory Staff - Stock management, supplies"""
+    return require_hotel_roles(["INVENTORY", "BUILDING_MANAGER", "HOTEL_ADMIN"])(current_user)
+
+def get_accounts_staff(current_user: User = Depends(get_current_user)) -> User:
+    """Accounts Staff - Billing, payments, folios"""
+    return require_hotel_roles(["ACCOUNTS", "BUILDING_MANAGER", "HOTEL_ADMIN"])(current_user)
+
+def get_any_hotel_staff(current_user: User = Depends(get_current_user)) -> User:
+    """Any hotel staff member"""
+    return require_hotel_roles(HOTEL_ROLES)(current_user)
+
+
 def check_active_subscription(tenant_id, db: Session, outlet_id=None) -> bool:
     """
     Checks if a tenant/branch currently has an active or trial subscription.

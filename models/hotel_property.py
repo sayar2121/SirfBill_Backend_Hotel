@@ -1,10 +1,11 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, Numeric, Boolean, DateTime, ForeignKey, Text
+from sqlalchemy import Column, String, Integer, Numeric, Boolean, DateTime, ForeignKey, Text, func
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 
 from .database import Base
+from utils.timezone import get_current_time
 
 
 class HotelProperty(Base):
@@ -39,6 +40,11 @@ class HotelBuilding(Base):
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
     name = Column(String(120), nullable=False)
     code = Column(String(30))
+    # License document file paths (stored in uploads/licenses/)
+    trade_licence_file = Column(String(500), nullable=True)  # PDF/Image file path
+    gst_certificate_file = Column(String(500), nullable=True)  # PDF/Image file path
+    fire_licence_file = Column(String(500), nullable=True)  # PDF/Image file path
+    # Optional license numbers for quick reference
     trade_licence_no = Column(String(100), nullable=True)
     gst_no = Column(String(20), nullable=True)
     fire_licence_no = Column(String(100), nullable=True)
@@ -49,10 +55,11 @@ class HotelBuilding(Base):
     has_elevator = Column(Boolean, default=True)
     has_parking = Column(Boolean, default=False)
     is_active = Column(Boolean, default=True)
+    is_main = Column(Boolean, default=False, index=True)  # Main/primary building flag
     created_at = Column(DateTime, default=datetime.utcnow)
 
     property = relationship("HotelProperty", back_populates="buildings")
-    rooms = relationship("HotelRoom", back_populates="building", cascade="all, delete-orphan")
+    # rooms relationship removed - DB uses floor_id in hotel_rooms, not building_id
 
 
 class HotelRoomCategory(Base):
@@ -61,6 +68,7 @@ class HotelRoomCategory(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String(100), nullable=False)
     base_price = Column(Numeric(12, 2), nullable=False, default=0)
     max_adults = Column(Integer, default=2)
@@ -71,6 +79,10 @@ class HotelRoomCategory(Base):
     photos = Column(JSONB, default=list)
     created_at = Column(DateTime, default=datetime.utcnow)
 
+    # Relationships
+    building = relationship("HotelBuilding", backref="room_categories")
+    property = relationship("HotelProperty", backref="room_categories")
+
 
 class HotelRoom(Base):
     __tablename__ = "hotel_rooms"
@@ -78,23 +90,48 @@ class HotelRoom(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
-    building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="CASCADE"), nullable=False, index=True)
-    floor_number = Column(Integer, nullable=False, default=1)
+    building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True, index=True)
+    floor_id = Column(UUID(as_uuid=True), ForeignKey("hotel_floors.id", ondelete="SET NULL"), nullable=True, index=True)
+    floor_number = Column(Integer, nullable=False, default=1)  # Human-readable floor number
     category_id = Column(UUID(as_uuid=True), ForeignKey("hotel_room_categories.id", ondelete="RESTRICT"), nullable=False, index=True)
     room_number = Column(String(30), nullable=False, index=True)
     bed_config = Column(String(100), default="Queen")
     status = Column(String(30), default="Available", index=True)
     is_active = Column(Boolean, default=True)
+    photos = Column(JSONB, default=list, nullable=False)  # Room photos
+    amenities = Column(JSONB, default=list, nullable=False)  # Room-specific amenities
     created_at = Column(DateTime, default=datetime.utcnow)
 
-    building = relationship("HotelBuilding", back_populates="rooms")
+    # Relationships
+    category = relationship("HotelRoomCategory", backref="rooms")
+    building = relationship("HotelBuilding", backref="rooms")
+
+
+class HotelFloor(Base):
+    """Hotel floor within a building"""
+    __tablename__ = "hotel_floors"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
+    tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="CASCADE"), nullable=False, index=True)
+    floor_number = Column(Integer, nullable=False)  # Human-readable floor number (1, 2, 3...)
+    name = Column(String(100), nullable=True)  # e.g., "Ground Floor", "Mezzanine", "Penthouse"
+    description = Column(Text, nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=get_current_time, nullable=False)
+    updated_at = Column(DateTime, default=get_current_time, onupdate=get_current_time, nullable=False)
+
+    # Relationships
+    building = relationship("HotelBuilding", backref="floors")
+    property = relationship("HotelProperty", backref="floors")
+    rooms = relationship("HotelRoom", backref="floor")
 
 
 class HotelRatePlan(Base):
     __tablename__ = "hotel_rate_plans"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
     category_id = Column(UUID(as_uuid=True), ForeignKey("hotel_room_categories.id", ondelete="CASCADE"), nullable=False, index=True)
     name = Column(String(100), nullable=False)

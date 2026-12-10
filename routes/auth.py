@@ -15,7 +15,7 @@ from uuid import UUID
 from models.database import get_db
 from models.user import User
 from models.otp import OTPStore
-from schemas.auth import SendOTPRequest, VerifyOTPRequest, AdminLoginRequest, LogoutRequest
+from schemas.auth import SendOTPRequest, VerifyOTPRequest, AdminLoginRequest, LogoutRequest, HotelStaffLoginRequest
 
 from dependencies import SECRET_KEY, ALGORITHM, get_current_user, optional_security
 
@@ -383,6 +383,74 @@ def admin_login(request: AdminLoginRequest, db: Session = Depends(get_db)):
             "is_subscription_active": is_sub_active,
             "subscription_status": sub_status
         } if outlet else None
+    }
+
+
+@router.post("/hotel/login")
+def hotel_staff_login(request: HotelStaffLoginRequest, db: Session = Depends(get_db)):
+    """
+    Hotel Staff Login using Phone (login_id) + Password.
+    Used by hotel_admin, building_manager, front_desk, housekeeping, inventory, accounts, etc.
+    Login IDs are auto-generated like: HTL-GRD-A1B2, BLD-MB-FD-C3D4, etc.
+    """
+    # Try exact phone match first
+    user = db.query(User).filter(User.phone == request.phone).first()
+    
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid login ID or password")
+    
+    # Check if user is a hotel role
+    hotel_roles = ["HOTEL_ADMIN", "BUILDING_MANAGER", "FRONT_DESK", "HOUSEKEEPING", 
+                   "INVENTORY", "ACCOUNTS", "SECURITY", "MAINTENANCE", "BELL_DESK", "CONCIERGE"]
+    user_role_upper = (user.role or "").upper()
+    
+    if user_role_upper not in hotel_roles:
+        raise HTTPException(status_code=403, detail="This login is for hotel staff only")
+    
+    # Plain text password comparison
+    if user.password != request.password:
+        raise HTTPException(status_code=401, detail="Invalid login ID or password")
+    
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Account is deactivated")
+    
+    # Generate JWT
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(
+        data={"sub": str(user.id)}, expires_delta=access_token_expires
+    )
+    
+    # Get property/building info
+    property_name = None
+    building_name = None
+    if user.outlet_id:
+        from models.hotel_property import HotelProperty, HotelBuilding
+        # Check if outlet_id is a building
+        building = db.query(HotelBuilding).filter(HotelBuilding.id == user.outlet_id).first()
+        if building:
+            building_name = building.name
+            prop = db.query(HotelProperty).filter(HotelProperty.id == building.property_id).first()
+            if prop:
+                property_name = prop.name
+        else:
+            # Check if it's a property
+            prop = db.query(HotelProperty).filter(HotelProperty.id == user.outlet_id).first()
+            if prop:
+                property_name = prop.name
+    
+    return {
+        "message": "Hotel staff login successful",
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user_id": str(user.id),
+        "role": user.role,
+        "name": user.name,
+        "phone": user.phone,
+        "tenant_id": str(user.tenant_id) if user.tenant_id else None,
+        "outlet_id": str(user.outlet_id) if user.outlet_id else None,
+        "property_name": property_name,
+        "building_name": building_name,
+        "panel": request.panel
     }
 
 

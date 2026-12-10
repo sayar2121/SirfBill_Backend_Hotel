@@ -3,6 +3,14 @@ from .user import User
 from .otp import OTPStore
 from .enums import *
 from .service_plan import ServicePlan
+from .restaurant_subscription import (
+    SubscriptionPlan,
+    TenantSubscription,
+    SubscriptionPayment,
+)
+from .restaurant_outlet import RestaurantOutlet
+from .shop import Shop
+from .hardware import HardwareProduct, HardwareOrder
 
 # Hotel Management (Consolidated Schema)
 from .hotel_property import (
@@ -10,6 +18,7 @@ from .hotel_property import (
     HotelBuilding,
     HotelRoomCategory,
     HotelRoom,
+    HotelFloor,
     HotelRatePlan,
 )
 from .hotel_guest import HotelGuest

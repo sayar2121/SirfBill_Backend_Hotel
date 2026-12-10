@@ -26,3 +26,10 @@ class LogoutRequest(BaseModel):
     role: Optional[str] = None
     panel: Optional[str] = None # e.g. "ADMIN", "POS", "KITCHEN", "WAITER", "MANAGER"
     outlet_id: Optional[str] = None
+
+
+# Hotel-specific login (uses phone/password like the auto-generated logins)
+class HotelStaffLoginRequest(BaseModel):
+    phone: str  # login_id like "BLD-MB-FD-A1B2" or "HTL-GRD-XYZ1"
+    password: str
+    panel: Optional[str] = None  # "FRONT_DESK", "HOUSEKEEPING", etc.
