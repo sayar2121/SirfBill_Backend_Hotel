@@ -59,6 +59,25 @@ class RoomCategoryCreate(BaseModel):
     photos: List[str] = Field(default_factory=list)
 
 
+class RoomCategoryResponse(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    property_id: UUID
+    building_id: Optional[UUID] = None
+    name: str
+    base_price: Decimal
+    max_adults: int
+    max_children: int
+    standard_occupancy: int
+    extra_bed_charge: Decimal
+    amenities: List[str] = Field(default_factory=list)
+    photos: List[str] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class RoomCreate(BaseModel):
     tenant_id: UUID
     property_id: UUID
@@ -114,6 +133,7 @@ class GuestCreate(BaseModel):
     country: str = "India"
     category: str = "Regular"
     preferences: Dict[str, Any] = Field(default_factory=dict)
+    id_documents: List[GuestIDCreate] = Field(default_factory=list)
 
 
 class GuestIDCreate(BaseModel):

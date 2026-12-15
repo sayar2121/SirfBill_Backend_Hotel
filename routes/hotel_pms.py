@@ -32,9 +32,11 @@ from schemas.hotel import (
     PropertyCreate,
     BuildingCreate,
     RoomCategoryCreate,
+    RoomCategoryResponse,
     RoomCreate,
     RoomStatusUpdate,
     GuestCreate,
+    GuestIDCreate,
     ReservationCreate,
     CheckInRequest,
     RoomTransferRequest,
@@ -51,6 +53,48 @@ router = APIRouter(prefix="/api/hotel", tags=["Hotel PMS"])
 
 def _encrypt_sensitive(value: str) -> str:
     return base64.b64encode(value.encode("utf-8")).decode("utf-8")
+
+
+def _decrypt_sensitive(value: str) -> str:
+    try:
+        return base64.b64decode(value.encode("utf-8")).decode("utf-8")
+    except:
+        return value
+
+
+def _get_guest_with_decrypted_docs(guest: HotelGuest) -> dict:
+    """Return guest data with decrypted document info for display"""
+    docs = []
+    for doc in (guest.id_documents or []):
+        docs.append({
+            "id_type": doc.get("id_type"),
+            "id_number": _decrypt_sensitive(doc.get("id_number_encrypted", "")),
+            "document_url": _decrypt_sensitive(doc.get("document_url_encrypted", "")) if doc.get("document_url_encrypted") else None,
+            "cform_data": doc.get("cform_data", {}),
+            "verified_by": doc.get("verified_by"),
+            "verified_at": doc.get("verified_at"),
+        })
+    
+    return {
+        "id": guest.id,
+        "tenant_id": guest.tenant_id,
+        "property_id": guest.property_id,
+        "guest_code": guest.guest_code,
+        "full_name": guest.full_name,
+        "phone": guest.phone,
+        "email": guest.email,
+        "address": guest.address,
+        "country": guest.country,
+        "category": guest.category,
+        "preferences": guest.preferences,
+        "id_documents": docs,
+        "loyalty_points": guest.loyalty_points,
+        "total_spending": guest.total_spending,
+        "outstanding_balance": guest.outstanding_balance,
+        "dob": guest.dob,
+        "anniversary": guest.anniversary,
+        "created_at": guest.created_at,
+    }
 
 
 @router.post("/properties", status_code=status.HTTP_201_CREATED)
@@ -257,6 +301,142 @@ def _save_room_category_photos(files: list[UploadFile], property_id: UUID, categ
     return saved_paths
 
 
+def _save_guest_document(file: UploadFile, property_id: UUID, guest_id: UUID) -> str:
+    """Save guest document file to uploads/guests/ folder"""
+    # Create directory
+    upload_dir = f"uploads/guests/{property_id}/{guest_id}"
+    os.makedirs(upload_dir, exist_ok=True)
+    
+    # Validate file type
+    allowed_extensions = {'.pdf', '.jpg', '.jpeg', '.png', '.tiff', '.tif', '.webp'}
+    file_ext = os.path.splitext(file.filename)[1].lower()
+    if file_ext not in allowed_extensions:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Invalid file type for guest document. Allowed: PDF, JPG, PNG, TIFF, WebP"
+        )
+    
+    # Validate file size (max 10MB)
+    file.file.seek(0, 2)  # Seek to end
+    file_size = file.file.tell()
+    file.file.seek(0)  # Reset to beginning
+    if file_size > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File size exceeds 10MB limit")
+    
+    # Generate unique filename
+    filename = f"doc_{uuid.uuid4().hex[:8]}{file_ext}"
+    file_path = os.path.join(upload_dir, filename)
+    
+    # Save file
+    with open(file_path, "wb") as buffer:
+        content = file.file.read()
+        buffer.write(content)
+    
+    # Return relative path for storage
+    return f"/uploads/guests/{property_id}/{guest_id}/{filename}"
+
+
+@router.post("/guests/{guest_id}/documents", status_code=status.HTTP_201_CREATED)
+async def upload_guest_document(
+    guest_id: UUID,
+    file: UploadFile = File(..., description="Guest document file (PDF, JPG, PNG, TIFF, WebP)"),
+    id_type: str = Form(..., description="Type of ID document (e.g., Aadhaar, Passport, Driving License)"),
+    id_number: str = Form(..., description="ID number"),
+    cform_data: Optional[str] = Form(None, description="Additional C-form data as JSON string"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Upload a document for a guest"""
+    import json
+    
+    guest = db.query(HotelGuest).filter(
+        HotelGuest.id == guest_id,
+        HotelGuest.tenant_id == current_user.tenant_id
+    ).first()
+    if not guest:
+        raise HTTPException(status_code=404, detail="Guest not found")
+    
+    # Save file
+    file_path = _save_guest_document(file, guest.property_id, guest_id)
+    
+    # Parse cform_data if provided
+    cform_data_dict = {}
+    if cform_data:
+        try:
+            cform_data_dict = json.loads(cform_data)
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=400, detail="Invalid JSON in cform_data")
+    
+    # Encrypt sensitive data
+    doc_entry = {
+        "id_type": id_type,
+        "id_number_encrypted": _encrypt_sensitive(id_number),
+        "document_url_encrypted": _encrypt_sensitive(file_path),
+        "cform_data": cform_data_dict,
+        "verified_by": str(current_user.id),
+        "verified_at": datetime.utcnow().isoformat(),
+    }
+    
+    # Append to existing documents
+    docs = list(guest.id_documents or [])
+    docs.append(doc_entry)
+    guest.id_documents = docs
+    
+    db.commit()
+    db.refresh(guest)
+    
+    return {
+        "message": "Document uploaded successfully",
+        "document": {
+            "id_type": id_type,
+            "document_url": file_path,
+            "cform_data": cform_data_dict,
+            "verified_by": str(current_user.id),
+            "verified_at": doc_entry["verified_at"],
+        }
+    }
+
+
+@router.delete("/guests/{guest_id}/documents/{doc_index}", status_code=status.HTTP_200_OK)
+def delete_guest_document(
+    guest_id: UUID,
+    doc_index: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a guest document by index"""
+    guest = db.query(HotelGuest).filter(
+        HotelGuest.id == guest_id,
+        HotelGuest.tenant_id == current_user.tenant_id
+    ).first()
+    if not guest:
+        raise HTTPException(status_code=404, detail="Guest not found")
+    
+    docs = list(guest.id_documents or [])
+    if doc_index < 0 or doc_index >= len(docs):
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    # Optionally delete the physical file
+    doc = docs[doc_index]
+    if doc.get("document_url_encrypted"):
+        try:
+            # Decrypt to get actual path
+            import base64
+            file_path = base64.b64decode(doc["document_url_encrypted"]).decode("utf-8")
+            full_path = file_path.lstrip("/")
+            if os.path.exists(full_path):
+                os.remove(full_path)
+        except:
+            pass  # Ignore file deletion errors
+    
+    # Remove from list
+    docs.pop(doc_index)
+    guest.id_documents = docs
+    db.commit()
+    
+    return {"message": "Document deleted successfully"}
+
+
 @router.post("/buildings/{building_id}/licenses", status_code=status.HTTP_201_CREATED)
 async def upload_building_licenses(
     building_id: UUID,
@@ -324,6 +504,66 @@ async def upload_building_licenses(
         "gst_no": building.gst_no,
         "fire_licence_no": building.fire_licence_no,
     }
+
+
+@router.delete("/buildings/{building_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_building(
+    building_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a building and all its associated data (floors, rooms, categories)"""
+    
+    building = db.query(HotelBuilding).filter(
+        HotelBuilding.id == building_id,
+        HotelBuilding.tenant_id == current_user.tenant_id
+    ).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+    
+    # Check for associated floors
+    floors_count = db.query(HotelFloor).filter(HotelFloor.building_id == building_id).count()
+    if floors_count > 0:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Cannot delete building with {floors_count} floors. Delete floors first."
+        )
+    
+    # Check for associated rooms
+    rooms_count = db.query(HotelRoom).filter(HotelRoom.building_id == building_id).count()
+    if rooms_count > 0:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Cannot delete building with {rooms_count} rooms. Delete rooms first."
+        )
+    
+    # Check for building-specific room categories
+    categories_count = db.query(HotelRoomCategory).filter(HotelRoomCategory.building_id == building_id).count()
+    if categories_count > 0:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Cannot delete building with {categories_count} room categories. Delete or reassign categories first."
+        )
+    
+    # Check for department users assigned to this building
+    from models.user import User
+    users_count = db.query(User).filter(User.outlet_id == building_id).count()
+    if users_count > 0:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Cannot delete building with {users_count} assigned staff. Reassign or delete staff first."
+        )
+    
+    # Check for license files and clean up uploads directory
+    import shutil
+    import os
+    upload_dir = f"uploads/licenses/{building_id}"
+    if os.path.exists(upload_dir):
+        shutil.rmtree(upload_dir)
+    
+    db.delete(building)
+    db.commit()
+    return None
 
 
 @router.get("/properties/{property_id}/full-details")
@@ -608,6 +848,65 @@ async def create_room_category(
     return cat
 
 
+@router.get("/room-categories", response_model=List[RoomCategoryResponse])
+def list_room_categories(
+    property_id: UUID = Query(..., description="Property ID"),
+    building_id: Optional[UUID] = Query(None, description="Filter by building (omit for property-level)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List room categories for a property (optionally filtered by building)"""
+    
+    # Verify property access
+    prop = db.query(HotelProperty).filter(
+        HotelProperty.id == property_id,
+        HotelProperty.tenant_id == current_user.tenant_id
+    ).first()
+    if not prop:
+        raise HTTPException(status_code=404, detail="Property not found")
+    
+    # If building_id provided, verify it belongs to property
+    if building_id:
+        building = db.query(HotelBuilding).filter(
+            HotelBuilding.id == building_id,
+            HotelBuilding.property_id == property_id,
+            HotelBuilding.tenant_id == current_user.tenant_id
+        ).first()
+        if not building:
+            raise HTTPException(status_code=404, detail="Building not found")
+    
+    query = db.query(HotelRoomCategory).filter(
+        HotelRoomCategory.property_id == property_id,
+        HotelRoomCategory.tenant_id == current_user.tenant_id
+    )
+    
+    if building_id:
+        query = query.filter(HotelRoomCategory.building_id == building_id)
+    else:
+        query = query.filter(HotelRoomCategory.building_id.is_(None))
+    
+    categories = query.order_by(HotelRoomCategory.name).all()
+    return categories
+
+
+@router.get("/room-categories/{category_id}", response_model=RoomCategoryResponse)
+def get_room_category(
+    category_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get room category by ID"""
+    
+    category = db.query(HotelRoomCategory).filter(
+        HotelRoomCategory.id == category_id,
+        HotelRoomCategory.tenant_id == current_user.tenant_id
+    ).first()
+    if not category:
+        raise HTTPException(status_code=404, detail="Room category not found")
+    
+    return category
+
+
 def _save_room_photos(files: list[UploadFile], property_id: UUID, room_id: UUID) -> list[str]:
     """Save room photos to uploads/rooms/ folder"""
     upload_dir = f"uploads/rooms/{property_id}/{room_id}"
@@ -752,23 +1051,191 @@ def update_room_status(room_id: UUID, payload: RoomStatusUpdate, db: Session = D
 
 @router.post("/guests", status_code=status.HTTP_201_CREATED)
 def create_guest(payload: GuestCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    # Extract id_documents from payload before creating guest
+    id_documents = payload.id_documents or []
+    
+    # Prepare guest data (excluding id_documents)
+    guest_data = payload.model_dump(exclude={"id_documents"})
+    
     guest = HotelGuest(
         tenant_id=current_user.tenant_id or current_user.id,
         guest_code=f"GST-{uuid.uuid4().hex[:6].upper()}",
-        **payload.model_dump(),
+        **guest_data,
     )
+    
+    # Process and encrypt id_documents if provided
+    if id_documents:
+        docs = []
+        for doc in id_documents:
+            docs.append({
+                "id_type": doc.id_type,
+                "id_number_encrypted": _encrypt_sensitive(doc.id_number),
+                "document_url_encrypted": _encrypt_sensitive(doc.document_url) if doc.document_url else None,
+                "cform_data": doc.cform_data,
+                "verified_by": str(current_user.id),
+                "verified_at": datetime.utcnow().isoformat(),
+            })
+        guest.id_documents = docs
+    
     db.add(guest)
     db.commit()
     db.refresh(guest)
     return guest
 
 
+def _parse_form_list(value: Optional[str | list[str]]) -> list[str]:
+    """Parse form field that may be comma-separated string or list"""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        # If list has single element with commas, split it
+        if len(value) == 1 and isinstance(value[0], str) and "," in value[0]:
+            return [v.strip() for v in value[0].split(",") if v.strip()]
+        return value
+    if isinstance(value, str):
+        # Split by comma, strip whitespace, filter empty
+        return [v.strip() for v in value.split(",") if v.strip()]
+    return []
+
+
+@router.post("/guests/with-documents", status_code=status.HTTP_201_CREATED)
+async def create_guest_with_documents(
+    property_id: UUID = Form(...),
+    full_name: str = Form(...),
+    phone: str = Form(...),
+    email: Optional[str] = Form(None),
+    address: Optional[str] = Form(None),
+    country: str = Form("India"),
+    category: str = Form("Regular"),
+    preferences: Optional[str] = Form(None),  # JSON string
+    documents: Optional[list[UploadFile]] = File(None, description="Guest document files"),
+    id_types: Optional[str | list[str]] = Form(None, description="ID types for each document (comma-separated or multiple fields)"),
+    id_numbers: Optional[str | list[str]] = Form(None, description="ID numbers for each document (comma-separated or multiple fields)"),
+    cform_datas: Optional[str | list[str]] = Form(None, description="C-form data as JSON strings for each document (comma-separated or multiple fields)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a guest and upload documents in a single multipart request.
+    
+    Supports both formats:
+    - Multiple form fields: id_types=AADHAR&id_types=Passport
+    - Comma-separated: id_types=AADHAR,Passport
+    """
+    import json
+    
+    # Parse preferences if provided
+    prefs = {}
+    if preferences:
+        try:
+            prefs = json.loads(preferences)
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=400, detail="Invalid JSON in preferences")
+    
+    # Parse comma-separated or list fields
+    id_types_list = _parse_form_list(id_types)
+    id_numbers_list = _parse_form_list(id_numbers)
+    cform_datas_list = _parse_form_list(cform_datas)
+    
+    # Create guest
+    guest = HotelGuest(
+        tenant_id=current_user.tenant_id or current_user.id,
+        property_id=property_id,
+        guest_code=f"GST-{uuid.uuid4().hex[:6].upper()}",
+        full_name=full_name,
+        phone=phone,
+        email=email,
+        address=address,
+        country=country,
+        category=category,
+        preferences=prefs,
+    )
+    
+    db.add(guest)
+    db.flush()  # Get guest.id before commit
+    
+    # Process uploaded documents
+    if documents:
+        doc_entries = []
+        for i, file in enumerate(documents):
+            if not file or not file.filename:
+                continue
+            
+            # Get corresponding metadata
+            id_type = id_types_list[i] if i < len(id_types_list) else "Unknown"
+            id_number = id_numbers_list[i] if i < len(id_numbers_list) else ""
+            cform_data_str = cform_datas_list[i] if i < len(cform_datas_list) else "{}"
+            
+            if not id_number:
+                raise HTTPException(status_code=400, detail=f"id_number required for document {i+1}")
+            
+            # Parse cform_data
+            try:
+                cform_data = json.loads(cform_data_str)
+            except json.JSONDecodeError:
+                raise HTTPException(status_code=400, detail=f"Invalid JSON in cform_data for document {i+1}")
+            
+            # Save file
+            file_path = _save_guest_document(file, property_id, guest.id)
+            
+            # Create encrypted document entry
+            doc_entries.append({
+                "id_type": id_type,
+                "id_number_encrypted": _encrypt_sensitive(id_number),
+                "document_url_encrypted": _encrypt_sensitive(file_path),
+                "cform_data": cform_data,
+                "verified_by": str(current_user.id),
+                "verified_at": datetime.utcnow().isoformat(),
+            })
+        
+        guest.id_documents = doc_entries
+    
+    db.commit()
+    db.refresh(guest)
+    
+    # Return with decrypted documents
+    return _get_guest_with_decrypted_docs(guest)
+
+
 @router.get("/guests")
-def list_guests(property_id: UUID, q: Optional[str] = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_guests(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    q: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
     query = db.query(HotelGuest).filter(HotelGuest.property_id == property_id)
+    
+    # Filter by building_id if provided
+    if building_id:
+        # Join through reservations -> rooms -> building
+        query = query.join(HotelReservation, HotelGuest.id == HotelReservation.guest_id) \
+                     .join(HotelReservationRoom, HotelReservation.id == HotelReservationRoom.reservation_id) \
+                     .join(HotelRoom, HotelReservationRoom.room_id == HotelRoom.id) \
+                     .filter(HotelRoom.building_id == building_id)
+        # Use distinct to avoid duplicates if guest has multiple reservations in the building
+        query = query.distinct()
+    
     if q:
         query = query.filter(HotelGuest.full_name.ilike(f"%{q}%") | HotelGuest.phone.ilike(f"%{q}%"))
     return query.order_by(HotelGuest.created_at.desc()).limit(50).all()
+
+
+@router.get("/guests/{guest_id}")
+def get_guest(
+    guest_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Get a single guest with decrypted documents"""
+    guest = db.query(HotelGuest).filter(
+        HotelGuest.id == guest_id,
+        HotelGuest.tenant_id == current_user.tenant_id
+    ).first()
+    if not guest:
+        raise HTTPException(status_code=404, detail="Guest not found")
+    
+    return _get_guest_with_decrypted_docs(guest)
 
 
 @router.post("/reservations", status_code=status.HTTP_201_CREATED)
@@ -831,16 +1298,53 @@ def create_reservation(payload: ReservationCreate, db: Session = Depends(get_db)
     return {"reservation": res, "folio_id": folio.id, "folio_number": folio.folio_number}
 
 
+@router.get("/reservations")
+def list_reservations(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    status: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List reservations, optionally filtered by building"""
+    query = db.query(HotelReservation).filter(HotelReservation.property_id == property_id)
+    
+    # Filter by building_id if provided
+    if building_id:
+        query = query.join(HotelReservationRoom, HotelReservation.id == HotelReservationRoom.reservation_id) \
+                     .join(HotelRoom, HotelReservationRoom.room_id == HotelRoom.id) \
+                     .filter(HotelRoom.building_id == building_id)
+        query = query.distinct()
+    
+    if status:
+        query = query.filter(HotelReservation.status == status)
+    if start_date:
+        query = query.filter(HotelReservation.check_in_date >= start_date)
+    if end_date:
+        query = query.filter(HotelReservation.check_out_date <= end_date)
+    
+    return query.order_by(HotelReservation.created_at.desc()).limit(100).all()
+
+
 @router.get("/reservations/calendar")
 def get_reservation_calendar(
     property_id: UUID,
     start_date: date = Query(...),
     end_date: date = Query(...),
+    building_id: Optional[UUID] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    rooms = db.query(HotelRoom).filter(HotelRoom.property_id == property_id, HotelRoom.is_active == True).all()
-    reservations = (
+    # Filter rooms by building if specified
+    rooms_query = db.query(HotelRoom).filter(HotelRoom.property_id == property_id, HotelRoom.is_active == True)
+    if building_id:
+        rooms_query = rooms_query.filter(HotelRoom.building_id == building_id)
+    rooms = rooms_query.all()
+    
+    # Filter reservations by building if specified
+    reservations_query = (
         db.query(HotelReservation)
         .filter(
             HotelReservation.property_id == property_id,
@@ -848,8 +1352,14 @@ def get_reservation_calendar(
             HotelReservation.check_in_date <= end_date,
             HotelReservation.check_out_date >= start_date,
         )
-        .all()
     )
+    if building_id:
+        reservations_query = reservations_query.join(HotelReservationRoom, HotelReservation.id == HotelReservationRoom.reservation_id) \
+                                               .join(HotelRoom, HotelReservationRoom.room_id == HotelRoom.id) \
+                                               .filter(HotelRoom.building_id == building_id)
+        reservations_query = reservations_query.distinct()
+    
+    reservations = reservations_query.all()
     return {"rooms": rooms, "reservations": reservations}
 
 

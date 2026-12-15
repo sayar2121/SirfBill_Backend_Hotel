@@ -78,6 +78,7 @@ class HotelRoomCategory(Base):
     amenities = Column(JSONB, default=list)
     photos = Column(JSONB, default=list)
     created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     # Relationships
     building = relationship("HotelBuilding", backref="room_categories")
