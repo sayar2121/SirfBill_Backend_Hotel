@@ -1,5 +1,7 @@
 import base64
 import os
+import secrets
+import string
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -175,6 +177,20 @@ def debug_auth(current_user: User = Depends(get_current_user)):
     }
 
 
+def _generate_building_code(db: Session, property_id: UUID) -> str:
+    """Generate a unique 4-character uppercase alphanumeric building code."""
+    alphabet = string.ascii_uppercase + string.digits
+    for _ in range(20):
+        candidate = "".join(secrets.choice(alphabet) for _ in range(4))
+        exists = db.query(HotelBuilding.id).filter(
+            HotelBuilding.property_id == property_id,
+            HotelBuilding.code == candidate,
+        ).first()
+        if not exists:
+            return candidate
+    return uuid.uuid4().hex[:4].upper()
+
+
 @router.post("/buildings", status_code=status.HTTP_201_CREATED)
 def create_building(payload: BuildingCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     print(f"DEBUG: Building creation by user {current_user.id} ({current_user.role}) for property {current_user.outlet_id}")
@@ -190,12 +206,14 @@ def create_building(payload: BuildingCreate, db: Session = Depends(get_db), curr
     data = payload.model_dump()
     data["property_id"] = property_id
     data["tenant_id"] = prop.tenant_id
+    raw_code = (data.get("code") or "").strip().upper()
+    data["code"] = raw_code if raw_code else _generate_building_code(db, property_id)
     b = HotelBuilding(**data)
     db.add(b)
     db.flush()
 
     # Auto-create building-level logins for all departments
-    building_code = (payload.code or payload.name[:3]).upper()
+    building_code = b.code
     logins = {}
     
     # Define all department roles with prefixes
