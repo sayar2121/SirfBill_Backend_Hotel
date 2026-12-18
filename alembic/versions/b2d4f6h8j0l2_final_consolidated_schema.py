@@ -1263,6 +1263,25 @@ def upgrade() -> None:
         op.execute(sa.text(stmt))
 
 
+    if 'hotel_amenities' not in existing_tables:
+        op.create_table(
+            'hotel_amenities',
+            sa.Column('id', postgresql.UUID(as_uuid=True), primary_key=True),
+            sa.Column('tenant_id', postgresql.UUID(as_uuid=True), nullable=False, index=True),
+            sa.Column('property_id', postgresql.UUID(as_uuid=True), sa.ForeignKey('hotel_properties.id', ondelete='CASCADE'), nullable=True, index=True),
+            sa.Column('name', sa.String(120), nullable=False),
+            sa.Column('category', sa.String(60), server_default='General'),
+            sa.Column('icon', sa.String(100), nullable=True),
+            sa.Column('description', sa.Text(), nullable=True),
+            sa.Column('is_active', sa.Boolean(), server_default=sa.text('true')),
+            sa.Column('created_at', sa.DateTime(), server_default=sa.text('now()')),
+        )
+
+    if 'tenant_subscriptions' in existing_tables:
+        op.execute("ALTER TABLE tenant_subscriptions ADD COLUMN IF NOT EXISTS building_id UUID REFERENCES hotel_buildings(id) ON DELETE SET NULL;")
+        op.execute("CREATE INDEX IF NOT EXISTS ix_tenant_subscriptions_building_id ON tenant_subscriptions(building_id);")
+
+
 def downgrade() -> None:
     conn = op.get_bind()
     inspector = sa.inspect(conn)

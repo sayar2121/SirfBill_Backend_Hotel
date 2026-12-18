@@ -253,9 +253,41 @@ def create_building(payload: BuildingCreate, db: Session = Depends(get_db), curr
     db.commit()
     db.refresh(b)
 
+    # Auto-create floors based on total_floors
+    total_floors = payload.total_floors or 1
+    created_floors = []
+    for i in range(total_floors):
+        if i == 0:
+            floor_name = "Ground Floor"
+            floor_number = 0
+        else:
+            floor_name = f"{i}th Floor"
+            floor_number = i
+        
+        floor = HotelFloor(
+            tenant_id=prop.tenant_id,
+            property_id=property_id,
+            building_id=b.id,
+            floor_number=floor_number,
+            name=floor_name,
+            description=f"Auto-created floor {floor_name}",
+            is_active=True,
+        )
+        db.add(floor)
+        db.flush()
+        created_floors.append({
+            "id": floor.id,
+            "floor_number": floor.floor_number,
+            "name": floor.name,
+            "is_active": floor.is_active
+        })
+
+    db.commit()
+
     return {
         "building": b,
         "logins": logins,
+        "floors": created_floors
     }
 
 
@@ -682,6 +714,49 @@ async def update_building(
     for field, value in update_data.items():
         setattr(building, field, value)
 
+    # Handle floor auto-creation/removal when total_floors changes
+    if "total_floors" in update_data:
+        new_total_floors = update_data["total_floors"]
+        current_floors = db.query(HotelFloor).filter(
+            HotelFloor.building_id == building_id,
+            HotelFloor.tenant_id == current_user.tenant_id
+        ).order_by(HotelFloor.floor_number).all()
+        
+        current_floor_count = len(current_floors)
+        
+        if new_total_floors > current_floor_count:
+            # Add new floors
+            for i in range(current_floor_count, new_total_floors):
+                if i == 0:
+                    floor_name = "Ground Floor"
+                    floor_number = 0
+                else:
+                    floor_name = f"{i}th Floor"
+                    floor_number = i
+                
+                floor = HotelFloor(
+                    tenant_id=building.tenant_id,
+                    property_id=building.property_id,
+                    building_id=building_id,
+                    floor_number=floor_number,
+                    name=floor_name,
+                    description=f"Auto-created floor {floor_name}",
+                    is_active=True,
+                )
+                db.add(floor)
+        elif new_total_floors < current_floor_count:
+            # Remove excess floors (only if they have no rooms)
+            floors_to_remove = current_floors[new_total_floors:]
+            for floor in floors_to_remove:
+                # Check if floor has rooms
+                rooms_count = db.query(HotelRoom).filter(HotelRoom.floor_id == floor.id).count()
+                if rooms_count > 0:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Cannot remove floor {floor.floor_number} ({floor.name}) - it has {rooms_count} rooms. Move or delete rooms first."
+                    )
+                db.delete(floor)
+
     # Handle license file uploads
     if trade_licence:
         file_path = _save_license_file(trade_licence, building_id, "trade_licence")
@@ -919,7 +994,7 @@ def reset_department_user_password(
     if not dept_user:
         raise HTTPException(status_code=404, detail=f"{role} user not found for this building")
 
-    new_password = _generate_password()
+    new_password = uuid.uuid4().hex[:8]
     dept_user.password = new_password
     db.commit()
     db.refresh(dept_user)
@@ -1014,7 +1089,7 @@ def recreate_building_department_users(
 
         # Create new user
         login_id = _generate_login_id(building_code, prefix)
-        raw_password = _generate_password()
+        raw_password = uuid.uuid4().hex[:8]
         name = f"{building.name} {label}"
         
         dept_user = User(
@@ -1088,7 +1163,7 @@ def recreate_single_department_user(
 
     # Create new user
     login_id = _generate_login_id(building.code, prefix)
-    raw_password = _generate_password()
+    raw_password = uuid.uuid4().hex[:8]
     name = f"{building.name} {label}"
     
     dept_user = User(
@@ -1317,6 +1392,67 @@ def delete_floor(
     db.delete(floor)
     db.commit()
     return None
+
+
+@router.get("/buildings/{building_id}/floors-with-rooms")
+def get_building_floors_with_rooms(
+    building_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get all floors for a building with room counts"""
+    building = db.query(HotelBuilding).filter(
+        HotelBuilding.id == building_id,
+        HotelBuilding.tenant_id == current_user.tenant_id
+    ).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+    
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+    
+    floors = db.query(HotelFloor).filter(
+        HotelFloor.building_id == building_id,
+        HotelFloor.tenant_id == current_user.tenant_id
+    ).order_by(HotelFloor.floor_number).all()
+    
+    result = []
+    for floor in floors:
+        rooms_count = db.query(HotelRoom).filter(HotelRoom.floor_id == floor.id).count()
+        rooms = db.query(HotelRoom).filter(HotelRoom.floor_id == floor.id).all()
+        
+        room_list = []
+        for room in rooms:
+            room_list.append({
+                "id": room.id,
+                "room_number": room.room_number,
+                "category_id": room.category_id,
+                "status": room.status,
+                "is_active": room.is_active,
+            })
+        
+        result.append({
+            "id": floor.id,
+            "floor_number": floor.floor_number,
+            "name": floor.name,
+            "description": floor.description,
+            "is_active": floor.is_active,
+            "rooms_count": rooms_count,
+            "rooms": room_list,
+            "created_at": floor.created_at,
+            "updated_at": floor.updated_at,
+        })
+    
+    return {
+        "building_id": building_id,
+        "building_name": building.name,
+        "total_floors": building.total_floors,
+        "floors": result
+    }
 
 
 @router.post("/room-categories", status_code=status.HTTP_201_CREATED)
@@ -2299,14 +2435,16 @@ def list_amenities(
 ):
     from models.hotel_property import HotelAmenity
 
-    property_id = property_id or current_user.outlet_id
-    if not property_id:
-        raise HTTPException(status_code=400, detail="property_id is required")
-
-    query = db.query(HotelAmenity).filter(HotelAmenity.property_id == property_id)
+    tenant_id = current_user.tenant_id or current_user.id
+    query = db.query(HotelAmenity).filter(HotelAmenity.tenant_id == tenant_id)
+    if property_id:
+        query = query.filter(HotelAmenity.property_id == property_id)
     if category:
         query = query.filter(HotelAmenity.category == category)
     return query.order_by(HotelAmenity.created_at.desc()).all()
+
+
+from schemas.hotel import AmenityCreate, AmenityUpdate
 
 
 @router.post("/amenities", status_code=status.HTTP_201_CREATED)
@@ -2317,12 +2455,8 @@ def create_amenity(
 ):
     from models.hotel_property import HotelAmenity
 
-    property_id = payload.property_id or current_user.outlet_id
-    if not property_id:
-        raise HTTPException(status_code=400, detail="property_id is required")
-
     data = payload.model_dump()
-    data["property_id"] = property_id
+    data["property_id"] = payload.property_id or current_user.outlet_id
     data["tenant_id"] = current_user.tenant_id or current_user.id
     amenity = HotelAmenity(**data)
     db.add(amenity)

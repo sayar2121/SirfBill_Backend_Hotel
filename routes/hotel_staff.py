@@ -685,7 +685,6 @@ def reset_staff_password_simple(
     current_user: User = Depends(get_current_user)
 ):
     """Reset staff password (auto-generate if not provided)"""
-    import uuid
     
     building = db.query(HotelBuilding).filter(HotelBuilding.id == building_id).first()
     if not building:
@@ -702,6 +701,7 @@ def reset_staff_password_simple(
     if not staff:
         raise HTTPException(status_code=404, detail="Staff not found")
     
+    import uuid
     password = new_password or uuid.uuid4().hex[:8]
     staff.password = password
     db.commit()
@@ -820,14 +820,43 @@ class SelfProfileUpdate(BaseModel):
     current_password: Optional[str] = None  # Required if changing email
 
 
+# Staff roles that can use self-service endpoints
+STAFF_ROLES = [
+    "front_desk", "housekeeping", "inventory", "accounts", 
+    "security", "maintenance", "bell_desk", "concierge"
+]
+
+ADMIN_ROLES = ["hotel_admin", "building_manager"]
+
+def _verify_staff_role(current_user: User):
+    """Verify the current user is a staff member (not admin)"""
+    if current_user.role in ADMIN_ROLES:
+        raise HTTPException(
+            status_code=403, 
+            detail="Admins and managers should use the admin endpoints (/api/hotel/staff/buildings/{building_id}/staff/{user_id}) to manage staff credentials"
+        )
+    if current_user.role not in STAFF_ROLES:
+        raise HTTPException(
+            status_code=403, 
+            detail=f"Role '{current_user.role}' cannot use self-service endpoints"
+        )
+
+
 @router.post("/me/change-password")
 def change_own_password(
     payload: SelfPasswordUpdate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Staff can change their own password (requires current password)"""
-    # Verify current password
+    """Staff can change their own password (requires current password)
+    
+    Note: hotel_admin and building_manager should use the admin endpoint 
+    PATCH /api/hotel/staff/buildings/{building_id}/staff/{user_id} with password field
+    """
+    # Verify this is a staff role (not admin/manager)
+    _verify_staff_role(current_user)
+    
+    # Verify current password (plain text comparison)
     if current_user.password != payload.current_password:
         raise HTTPException(status_code=400, detail="Current password is incorrect")
     
@@ -835,7 +864,7 @@ def change_own_password(
     if len(payload.new_password) < 6:
         raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
     
-    if payload.new_password == payload.current_password:
+    if payload.new_password == current_user.password:
         raise HTTPException(status_code=400, detail="New password must be different from current password")
     
     current_user.password = payload.new_password
@@ -856,8 +885,15 @@ def change_own_login_id(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Staff can change their own login ID (phone field) - requires current password"""
-    # Verify current password
+    """Staff can change their own login ID (phone field) - requires current password
+    
+    Note: hotel_admin and building_manager should use the admin endpoint 
+    PATCH /api/hotel/staff/buildings/{building_id}/staff/{user_id} with phone field
+    """
+    # Verify this is a staff role (not admin/manager)
+    _verify_staff_role(current_user)
+    
+    # Verify current password (plain text comparison)
     if current_user.password != payload.current_password:
         raise HTTPException(status_code=400, detail="Current password is incorrect")
     
@@ -899,7 +935,14 @@ def update_own_profile(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Staff can update their own profile (name, email)"""
+    """Staff can update their own profile (name, email)
+    
+    Note: hotel_admin and building_manager should use the admin endpoint 
+    PATCH /api/hotel/staff/buildings/{building_id}/staff/{user_id}
+    """
+    # Verify this is a staff role (not admin/manager)
+    _verify_staff_role(current_user)
+    
     # If changing email, require current password for verification
     if payload.email is not None and payload.email != current_user.email:
         if not payload.current_password:
@@ -934,7 +977,14 @@ def update_own_profile(
 def get_own_profile(
     current_user: User = Depends(get_current_user)
 ):
-    """Get current staff member's own profile"""
+    """Get current staff member's own profile
+    
+    Note: hotel_admin and building_manager should use the admin endpoint 
+    GET /api/hotel/staff/buildings/{building_id}/staff/{user_id}
+    """
+    # Verify this is a staff role (not admin/manager)
+    _verify_staff_role(current_user)
+    
     return {
         "user_id": current_user.id,
         "building_id": current_user.outlet_id,

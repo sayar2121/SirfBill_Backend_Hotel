@@ -190,7 +190,7 @@ def admin_login(request: AdminLoginRequest, db: Session = Depends(get_db)):
     if role_upper not in allowed_roles:
         raise HTTPException(status_code=403, detail="You do not have access privileges")
         
-    # Plain text password comparison (no hashing)
+    # Plain text password comparison
     if user.password != request.password:
         raise HTTPException(status_code=401, detail="Invalid email or password")
         

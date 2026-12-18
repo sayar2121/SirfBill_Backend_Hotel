@@ -38,14 +38,17 @@ class SubscriptionPlan(Base):
 class TenantSubscription(Base):
     """
     Active tenant/branch subscription license and validity.
-    Each tenant (restaurant/hotel) can have multiple branch subscriptions.
+    Each tenant (restaurant/hotel) can have multiple branch/building subscriptions.
     tenant_id is a UUID identifier for the organization (no separate tenants table).
+    For restaurants: outlet_id references restaurant_outlets
+    For hotels: building_id references hotel_buildings
     """
     __tablename__ = "tenant_subscriptions"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
     tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)  # Organization/tenant identifier
     outlet_id = Column(UUID(as_uuid=True), ForeignKey('restaurant_outlets.id', ondelete='SET NULL'), nullable=True, index=True)
+    building_id = Column(UUID(as_uuid=True), ForeignKey('hotel_buildings.id', ondelete='SET NULL'), nullable=True, index=True)
     plan_id = Column(UUID(as_uuid=True), ForeignKey('subscription_plans.id', ondelete='RESTRICT'), nullable=False, index=True)
     status = Column(String(30), nullable=False, default='ACTIVE', index=True)  # ACTIVE, TRIAL, EXPIRED, CANCELLED, PENDING_PAYMENT
     price_paid = Column(Numeric(10, 2), nullable=False)
@@ -65,6 +68,8 @@ class TenantSubscription(Base):
     # Relationships
     plan = relationship("SubscriptionPlan", back_populates="tenant_subscriptions")
     payments = relationship("SubscriptionPayment", back_populates="subscription", cascade="all, delete-orphan")
+    outlet = relationship("RestaurantOutlet", foreign_keys=[outlet_id])
+    building = relationship("HotelBuilding", foreign_keys=[building_id])
 
 
 class SubscriptionPayment(Base):
