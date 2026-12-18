@@ -104,8 +104,8 @@ def _get_guest_with_decrypted_docs(guest: HotelGuest) -> dict:
 
 
 @router.post("/properties", status_code=status.HTTP_201_CREATED)
-def create_property(payload: PropertyCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    prop = HotelProperty(tenant_id=current_user.tenant_id or current_user.id, **payload.model_dump())
+def create_property(payload: PropertyCreate, db: Session = Depends(get_db)):
+    prop = HotelProperty(tenant_id=uuid.uuid4(), **payload.model_dump())
     db.add(prop)
     db.flush()
 
