@@ -50,6 +50,8 @@ from schemas.hotel import (
     FloorCreate,
     FloorUpdate,
     FloorResponse,
+    AmenityCreate,
+    AmenityUpdate,
 )
 
 router = APIRouter(prefix="/api/hotel", tags=["Hotel PMS"])
@@ -2309,12 +2311,11 @@ def list_amenities(
 
 @router.post("/amenities", status_code=status.HTTP_201_CREATED)
 def create_amenity(
-    payload: "AmenityCreate",
+    payload: AmenityCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     from models.hotel_property import HotelAmenity
-    from schemas.hotel import AmenityCreate
 
     property_id = payload.property_id or current_user.outlet_id
     if not property_id:
@@ -2334,12 +2335,11 @@ def create_amenity(
 @router.patch("/amenities/{amenity_id}")
 def update_amenity(
     amenity_id: UUID,
-    payload: "AmenityUpdate",
+    payload: AmenityUpdate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     from models.hotel_property import HotelAmenity
-    from schemas.hotel import AmenityUpdate
 
     amenity = db.query(HotelAmenity).filter(HotelAmenity.id == amenity_id).first()
     if not amenity:
