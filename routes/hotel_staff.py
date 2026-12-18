@@ -947,7 +947,7 @@ def update_own_profile(
     if payload.email is not None and payload.email != current_user.email:
         if not payload.current_password:
             raise HTTPException(status_code=400, detail="Current password required to change email")
-        if not verify_password(payload.current_password, current_user.password):
+        if current_user.password != payload.current_password:
             raise HTTPException(status_code=400, detail="Current password is incorrect")
         
         # Check if email is already in use

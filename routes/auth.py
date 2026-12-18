@@ -16,7 +16,6 @@ from models.database import get_db
 from models.user import User
 from models.otp import OTPStore
 from schemas.auth import SendOTPRequest, VerifyOTPRequest, AdminLoginRequest, LogoutRequest, HotelStaffLoginRequest
-from utils.security import verify_password
 
 from dependencies import SECRET_KEY, ALGORITHM, get_current_user, optional_security
 
@@ -191,8 +190,8 @@ def admin_login(request: AdminLoginRequest, db: Session = Depends(get_db)):
     if role_upper not in allowed_roles:
         raise HTTPException(status_code=403, detail="You do not have access privileges")
         
-    # Verify password using bcrypt
-    if not verify_password(request.password, user.password):
+    # Plain text password comparison
+    if user.password != request.password:
         raise HTTPException(status_code=401, detail="Invalid email or password")
         
     # Generate JWT
@@ -408,8 +407,8 @@ def hotel_staff_login(request: HotelStaffLoginRequest, db: Session = Depends(get
     if user_role_upper not in hotel_roles:
         raise HTTPException(status_code=403, detail="This login is for hotel staff only")
     
-    # Verify password using bcrypt
-    if not verify_password(request.password, user.password):
+    # Plain text password comparison
+    if user.password != request.password:
         raise HTTPException(status_code=401, detail="Invalid login ID or password")
     
     if not user.is_active:
