@@ -33,6 +33,7 @@ from models.hotel_reservation import (
 from schemas.hotel import (
     PropertyCreate,
     BuildingCreate,
+    BuildingUpdate,
     RoomCategoryCreate,
     RoomCategoryResponse,
     RoomCreate,
@@ -582,6 +583,119 @@ def delete_building(
     db.delete(building)
     db.commit()
     return None
+
+
+@router.patch("/buildings/{building_id}")
+async def update_building(
+    building_id: UUID,
+    # Form fields for building details
+    name: Optional[str] = Form(None),
+    code: Optional[str] = Form(None),
+    trade_licence_no: Optional[str] = Form(None),
+    gst_no: Optional[str] = Form(None),
+    fire_licence_no: Optional[str] = Form(None),
+    description: Optional[str] = Form(None),
+    total_floors: Optional[int] = Form(None),
+    address: Optional[str] = Form(None),
+    amenities: Optional[str] = Form(None),  # JSON string array
+    has_elevator: Optional[bool] = Form(None),
+    has_parking: Optional[bool] = Form(None),
+    is_active: Optional[bool] = Form(None),
+    is_main: Optional[bool] = Form(None),
+    # File uploads for licenses
+    trade_licence: Optional[UploadFile] = File(None, description="Trade License (PDF/Image)"),
+    gst_certificate: Optional[UploadFile] = File(None, description="GST Certificate (PDF/Image)"),
+    fire_licence: Optional[UploadFile] = File(None, description="Fire License (PDF/Image)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update building details including license files"""
+    building = db.query(HotelBuilding).filter(
+        HotelBuilding.id == building_id,
+        HotelBuilding.tenant_id == current_user.tenant_id
+    ).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+
+    # Collect updates from form fields
+    update_data = {}
+    if name is not None:
+        update_data["name"] = name
+    if code is not None:
+        update_data["code"] = code.strip().upper()
+    if trade_licence_no is not None:
+        update_data["trade_licence_no"] = trade_licence_no
+    if gst_no is not None:
+        update_data["gst_no"] = gst_no
+    if fire_licence_no is not None:
+        update_data["fire_licence_no"] = fire_licence_no
+    if description is not None:
+        update_data["description"] = description
+    if total_floors is not None:
+        update_data["total_floors"] = total_floors
+    if address is not None:
+        update_data["address"] = address
+    if amenities is not None:
+        import json
+        try:
+            update_data["amenities"] = json.loads(amenities)
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=400, detail="Invalid JSON in amenities")
+    if has_elevator is not None:
+        update_data["has_elevator"] = has_elevator
+    if has_parking is not None:
+        update_data["has_parking"] = has_parking
+    if is_active is not None:
+        update_data["is_active"] = is_active
+    if is_main is not None:
+        update_data["is_main"] = is_main
+
+    # Validate building code uniqueness if being updated
+    if "code" in update_data and update_data["code"]:
+        existing = db.query(HotelBuilding).filter(
+            HotelBuilding.property_id == building.property_id,
+            HotelBuilding.code == update_data["code"],
+            HotelBuilding.id != building_id
+        ).first()
+        if existing:
+            raise HTTPException(status_code=400, detail="Building code already exists in this property")
+
+    # If is_main is being set to True, unset other main buildings in the same property
+    if update_data.get("is_main") is True:
+        db.query(HotelBuilding).filter(
+            HotelBuilding.property_id == building.property_id,
+            HotelBuilding.id != building_id,
+            HotelBuilding.is_main == True
+        ).update({"is_main": False})
+
+    # Apply form field updates
+    for field, value in update_data.items():
+        setattr(building, field, value)
+
+    # Handle license file uploads
+    if trade_licence:
+        file_path = _save_license_file(trade_licence, building_id, "trade_licence")
+        building.trade_licence_file = file_path
+
+    if gst_certificate:
+        file_path = _save_license_file(gst_certificate, building_id, "gst_certificate")
+        building.gst_certificate_file = file_path
+
+    if fire_licence:
+        file_path = _save_license_file(fire_licence, building_id, "fire_licence")
+        building.fire_licence_file = file_path
+
+    db.commit()
+    db.refresh(building)
+    
+    return building
 
 
 @router.get("/properties/{property_id}/full-details")

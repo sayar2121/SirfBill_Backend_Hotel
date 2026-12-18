@@ -38,6 +38,22 @@ class BuildingCreate(BaseModel):
     is_main: bool = False  # Mark as main/primary building
 
 
+class BuildingUpdate(BaseModel):
+    name: Optional[str] = None
+    code: Optional[str] = None
+    trade_licence_no: Optional[str] = None
+    gst_no: Optional[str] = None
+    fire_licence_no: Optional[str] = None
+    description: Optional[str] = None
+    total_floors: Optional[int] = None
+    address: Optional[str] = None
+    amenities: Optional[List[str]] = None
+    has_elevator: Optional[bool] = None
+    has_parking: Optional[bool] = None
+    is_active: Optional[bool] = None
+    is_main: Optional[bool] = None
+
+
 class BuildingLicenseUpload(BaseModel):
     """Response for license file upload"""
     trade_licence_file: Optional[str] = None
