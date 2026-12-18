@@ -186,7 +186,7 @@ def admin_login(request: AdminLoginRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Invalid email or password")
         
     role_upper = (user.role or "").upper()
-    allowed_roles = ["ADMIN", "OWNER", "MANAGER", "CASHIER", "POS", "KITCHEN", "WAITER", "CHEF", "CAPTAIN", "INVENTORY", "CRM", "SUPER_ADMIN", "STAFF", "HOTEL_ADMIN", "ORG_ADMIN", "BUILDING_MANAGER"]
+    allowed_roles = ["ADMIN", "OWNER", "HOTEL_ADMIN", "ORG_ADMIN", "SUPER_ADMIN"]
     if role_upper not in allowed_roles:
         raise HTTPException(status_code=403, detail="You do not have access privileges")
         
