@@ -124,6 +124,13 @@ class RoomStatusUpdate(BaseModel):
     status: str
 
 
+class GuestIDCreate(BaseModel):
+    id_type: str
+    id_number: str
+    document_url: Optional[str] = None
+    cform_data: Dict[str, Any] = Field(default_factory=dict)
+
+
 class GuestCreate(BaseModel):
     property_id: UUID
     full_name: str
@@ -134,13 +141,6 @@ class GuestCreate(BaseModel):
     category: str = "Regular"
     preferences: Dict[str, Any] = Field(default_factory=dict)
     id_documents: List[GuestIDCreate] = Field(default_factory=list)
-
-
-class GuestIDCreate(BaseModel):
-    id_type: str
-    id_number: str
-    document_url: Optional[str] = None
-    cform_data: Dict[str, Any] = Field(default_factory=dict)
 
 
 class ReservationRoomInput(BaseModel):
