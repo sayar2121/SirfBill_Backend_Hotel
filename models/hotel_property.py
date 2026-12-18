@@ -37,7 +37,7 @@ class HotelBuilding(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
-    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=True, index=True)
     name = Column(String(120), nullable=False)
     code = Column(String(30))
     # License document file paths (stored in uploads/licenses/)
@@ -67,7 +67,7 @@ class HotelRoomCategory(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
-    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=True, index=True)
     building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String(100), nullable=False)
     base_price = Column(Numeric(12, 2), nullable=False, default=0)
@@ -90,7 +90,7 @@ class HotelRoom(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
-    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=True, index=True)
     building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True, index=True)
     floor_id = Column(UUID(as_uuid=True), ForeignKey("hotel_floors.id", ondelete="SET NULL"), nullable=True, index=True)
     floor_number = Column(Integer, nullable=False, default=1)  # Human-readable floor number
@@ -114,7 +114,7 @@ class HotelFloor(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=func.gen_random_uuid())
     tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
-    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=True, index=True)
     building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="CASCADE"), nullable=False, index=True)
     floor_number = Column(Integer, nullable=False)  # Human-readable floor number (1, 2, 3...)
     name = Column(String(100), nullable=True)  # e.g., "Ground Floor", "Mezzanine", "Penthouse"
@@ -151,7 +151,7 @@ class HotelAmenity(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
-    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=True, index=True)
     name = Column(String(120), nullable=False)
     category = Column(String(60), default="General")  # Room, Building, Property, General
     icon = Column(String(100), nullable=True)

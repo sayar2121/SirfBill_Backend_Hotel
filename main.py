@@ -793,6 +793,7 @@ from routes.hotel_finance import router as hotel_finance_router
 from routes.hotel_reservations import router as hotel_reservations_router
 from routes.hotel_staff import router as hotel_staff_router
 from routes.hotel_pricing import router as hotel_pricing_router
+from routes.hotel_subscriptions import router as hotel_subscriptions_router
 
 app.include_router(service_plans_router)
 app.include_router(restaurant_subscriptions_router)
@@ -803,6 +804,7 @@ app.include_router(hotel_finance_router)
 app.include_router(hotel_reservations_router)
 app.include_router(hotel_staff_router)
 app.include_router(hotel_pricing_router)
+app.include_router(hotel_subscriptions_router)
 
 @app.get("/health")
 def health_check():

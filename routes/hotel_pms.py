@@ -917,7 +917,7 @@ def reset_department_user_password(
     if not dept_user:
         raise HTTPException(status_code=404, detail=f"{role} user not found for this building")
 
-    new_password = _generate_password()
+    new_password = uuid.uuid4().hex[:8]
     dept_user.password = new_password
     db.commit()
     db.refresh(dept_user)
@@ -1012,7 +1012,7 @@ def recreate_building_department_users(
 
         # Create new user
         login_id = _generate_login_id(building_code, prefix)
-        raw_password = _generate_password()
+        raw_password = uuid.uuid4().hex[:8]
         name = f"{building.name} {label}"
         
         dept_user = User(
@@ -1086,7 +1086,7 @@ def recreate_single_department_user(
 
     # Create new user
     login_id = _generate_login_id(building.code, prefix)
-    raw_password = _generate_password()
+    raw_password = uuid.uuid4().hex[:8]
     name = f"{building.name} {label}"
     
     dept_user = User(
@@ -2297,31 +2297,29 @@ def list_amenities(
 ):
     from models.hotel_property import HotelAmenity
 
-    property_id = property_id or current_user.outlet_id
-    if not property_id:
-        raise HTTPException(status_code=400, detail="property_id is required")
-
-    query = db.query(HotelAmenity).filter(HotelAmenity.property_id == property_id)
+    tenant_id = current_user.tenant_id or current_user.id
+    query = db.query(HotelAmenity).filter(HotelAmenity.tenant_id == tenant_id)
+    if property_id:
+        query = query.filter(HotelAmenity.property_id == property_id)
     if category:
         query = query.filter(HotelAmenity.category == category)
     return query.order_by(HotelAmenity.created_at.desc()).all()
 
 
+from schemas.hotel import AmenityCreate, AmenityUpdate
+
+
 @router.post("/amenities", status_code=status.HTTP_201_CREATED)
 def create_amenity(
-    payload: "AmenityCreate",
+    payload: AmenityCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     from models.hotel_property import HotelAmenity
     from schemas.hotel import AmenityCreate
 
-    property_id = payload.property_id or current_user.outlet_id
-    if not property_id:
-        raise HTTPException(status_code=400, detail="property_id is required")
-
     data = payload.model_dump()
-    data["property_id"] = property_id
+    data["property_id"] = payload.property_id or current_user.outlet_id
     data["tenant_id"] = current_user.tenant_id or current_user.id
     amenity = HotelAmenity(**data)
     db.add(amenity)
@@ -2334,7 +2332,7 @@ def create_amenity(
 @router.patch("/amenities/{amenity_id}")
 def update_amenity(
     amenity_id: UUID,
-    payload: "AmenityUpdate",
+    payload: AmenityUpdate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
