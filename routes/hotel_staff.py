@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Optional, List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
@@ -243,3 +243,706 @@ def create_additional_staff(
     db.refresh(staff)
     
     return staff
+
+
+# ============================================================
+# Simplified Staff Management with User-Friendly Roles
+# ============================================================
+
+# Map user-friendly role names to system roles
+ROLE_MAPPING = {
+    "manager": "building_manager",
+    "receptionist": "front_desk",
+    "front_desk": "front_desk",
+    "housekeeping": "housekeeping",
+    "accounts": "accounts",
+    "storekeeper": "inventory",
+    "inventory": "inventory",
+    "security": "security",
+    "maintenance": "maintenance",
+    "bell_desk": "bell_desk",
+    "concierge": "concierge",
+}
+
+REVERSE_ROLE_MAPPING = {v: k for k, v in ROLE_MAPPING.items()}
+
+SYSTEM_ROLES = list(set(ROLE_MAPPING.values()))
+USER_FRIENDLY_ROLES = list(ROLE_MAPPING.keys())
+
+
+class StaffCreateRequest(BaseModel):
+    """Create staff with user-friendly role names"""
+    name: str
+    phone: Optional[str] = None  # Optional: if not provided, auto-generates login ID
+    email: Optional[EmailStr] = None
+    password: Optional[str] = None  # Optional: if not provided, auto-generates
+    role: str  # User-friendly role: manager, receptionist, housekeeping, accounts, storekeeper, etc.
+    is_active: bool = True
+
+
+class StaffCreateMultipleRequest(BaseModel):
+    """Create multiple staff at once"""
+    staff_list: List[StaffCreateRequest]
+
+
+class StaffResponseExtended(BaseModel):
+    """Extended staff response with user-friendly role"""
+    id: UUID
+    outlet_id: UUID
+    role: str  # System role
+    role_display: str  # User-friendly role
+    phone: str
+    name: str
+    email: Optional[str]
+    is_active: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+def _get_role_display(system_role: str) -> str:
+    """Convert system role to user-friendly display name"""
+    return REVERSE_ROLE_MAPPING.get(system_role, system_role)
+
+
+def _validate_and_map_role(user_friendly_role: str) -> str:
+    """Validate and map user-friendly role to system role"""
+    role_lower = user_friendly_role.lower().strip()
+    if role_lower not in ROLE_MAPPING:
+        raise HTTPException(
+            status_code=400, 
+            detail=f"Invalid role '{user_friendly_role}'. Valid roles: {USER_FRIENDLY_ROLES}"
+        )
+    return ROLE_MAPPING[role_lower]
+
+
+def _generate_login_id(building_code: str, role: str) -> str:
+    """Generate a unique login ID for staff"""
+    role_prefixes = {
+        "building_manager": "MGR",
+        "front_desk": "FD",
+        "housekeeping": "HK",
+        "inventory": "INV",
+        "accounts": "ACC",
+        "security": "SEC",
+        "maintenance": "MAINT",
+        "bell_desk": "BELL",
+        "concierge": "CONC",
+    }
+    prefix = role_prefixes.get(role, role[:3].upper())
+    return f"BLD-{building_code}-{prefix}-{uuid.uuid4().hex[:4].upper()}"
+
+
+@router.get("/buildings/{building_id}/roles")
+def get_available_roles(
+    building_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Get available roles for staff creation"""
+    building = db.query(HotelBuilding).filter(HotelBuilding.id == building_id).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+    
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+    
+    # Get current staff count per role
+    staff_counts = {}
+    staff = db.query(User).filter(User.outlet_id == building_id).all()
+    for s in staff:
+        display_role = _get_role_display(s.role)
+        staff_counts[display_role] = staff_counts.get(display_role, 0) + 1
+    
+    return {
+        "building_id": building_id,
+        "available_roles": USER_FRIENDLY_ROLES,
+        "role_descriptions": {
+            "manager": "Building Manager - Overall building operations",
+            "receptionist": "Front Desk Receptionist - Check-in/out, reservations",
+            "housekeeping": "Housekeeping Staff - Room cleaning, maintenance",
+            "accounts": "Accounts Staff - Billing, payments, folios",
+            "storekeeper": "Storekeeper/Inventory - Stock management, supplies",
+            "security": "Security Staff - Building security",
+            "maintenance": "Maintenance Staff - Repairs, upkeep",
+            "bell_desk": "Bell Desk - Luggage, guest assistance",
+            "concierge": "Concierge - Guest services, bookings",
+        },
+        "current_staff_counts": staff_counts
+    }
+
+
+@router.get("/buildings/{building_id}/staff-by-role")
+def get_staff_by_role(
+    building_id: UUID,
+    role: Optional[str] = Query(None, description="Filter by user-friendly role"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Get staff for a building, optionally filtered by role"""
+    building = db.query(HotelBuilding).filter(HotelBuilding.id == building_id).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+    
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+    
+    query = db.query(User).filter(User.outlet_id == building_id)
+    
+    if role:
+        system_role = _validate_and_map_role(role)
+        query = query.filter(User.role == system_role)
+    
+    staff = query.all()
+    
+    # Convert to extended response with user-friendly roles
+    result = []
+    for s in staff:
+        result.append(StaffResponseExtended(
+            id=s.id,
+            outlet_id=s.outlet_id,
+            role=s.role,
+            role_display=_get_role_display(s.role),
+            phone=s.phone,
+            name=s.name,
+            email=s.email,
+            is_active=s.is_active,
+            created_at=s.created_at
+        ))
+    
+    return {
+        "building_id": building_id,
+        "building_name": building.name,
+        "total_staff": len(result),
+        "staff": result
+    }
+
+
+@router.get("/buildings/{building_id}/staff/{user_id}", response_model=StaffResponseExtended)
+def get_staff_by_id(
+    building_id: UUID,
+    user_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Get a specific staff member"""
+    building = db.query(HotelBuilding).filter(HotelBuilding.id == building_id).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+    
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+    
+    staff = db.query(User).filter(User.id == user_id, User.outlet_id == building_id).first()
+    if not staff:
+        raise HTTPException(status_code=404, detail="Staff not found")
+    
+    return StaffResponseExtended(
+        id=staff.id,
+        outlet_id=staff.outlet_id,
+        role=staff.role,
+        role_display=_get_role_display(staff.role),
+        phone=staff.phone,
+        name=staff.name,
+        email=staff.email,
+        is_active=staff.is_active,
+        created_at=staff.created_at
+    )
+
+
+@router.post("/buildings/{building_id}/staff", response_model=StaffResponseExtended, status_code=status.HTTP_201_CREATED)
+def create_staff(
+    building_id: UUID,
+    payload: StaffCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Create a new staff member with user-friendly role"""
+    import uuid
+    
+    building = db.query(HotelBuilding).filter(HotelBuilding.id == building_id).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+    
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+    
+    # Validate and map role
+    system_role = _validate_and_map_role(payload.role)
+    
+    # Check phone uniqueness if provided
+    if payload.phone:
+        existing = db.query(User).filter(User.phone == payload.phone).first()
+        if existing:
+            raise HTTPException(status_code=400, detail="Phone number already in use")
+    
+    # Generate login_id based on building code and role
+    building_code = building.code or building.name[:3].upper()
+    login_id = payload.phone or _generate_login_id(building_code, system_role)
+    password = payload.password or uuid.uuid4().hex[:8]
+    
+    # Check if generated login_id is unique
+    existing_login = db.query(User).filter(User.phone == login_id).first()
+    if existing_login:
+        # Try with a different random suffix
+        login_id = _generate_login_id(building_code, system_role)
+    
+    staff = User(
+        tenant_id=building.tenant_id if hasattr(building, 'tenant_id') else current_user.tenant_id,
+        outlet_id=building_id,
+        role=system_role,
+        phone=login_id,
+        name=payload.name,
+        email=payload.email,
+        password=password,
+        is_active=payload.is_active,
+    )
+    db.add(staff)
+    db.commit()
+    db.refresh(staff)
+    
+    return StaffResponseExtended(
+        id=staff.id,
+        outlet_id=staff.outlet_id,
+        role=staff.role,
+        role_display=_get_role_display(staff.role),
+        phone=staff.phone,
+        name=staff.name,
+        email=staff.email,
+        is_active=staff.is_active,
+        created_at=staff.created_at
+    )
+
+
+@router.post("/buildings/{building_id}/staff/bulk", status_code=status.HTTP_201_CREATED)
+def create_multiple_staff(
+    building_id: UUID,
+    payload: StaffCreateMultipleRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Create multiple staff members at once"""
+    import uuid
+    
+    building = db.query(HotelBuilding).filter(HotelBuilding.id == building_id).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+    
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+    
+    if len(payload.staff_list) > 20:
+        raise HTTPException(status_code=400, detail="Cannot create more than 20 staff at once")
+    
+    building_code = building.code or building.name[:3].upper()
+    created_staff = []
+    errors = []
+    
+    for idx, staff_req in enumerate(payload.staff_list):
+        try:
+            system_role = _validate_and_map_role(staff_req.role)
+            
+            # Check phone uniqueness if provided
+            if staff_req.phone:
+                existing = db.query(User).filter(User.phone == staff_req.phone).first()
+                if existing:
+                    errors.append({"index": idx, "error": f"Phone {staff_req.phone} already in use"})
+                    continue
+            
+            login_id = staff_req.phone or _generate_login_id(building_code, system_role)
+            password = staff_req.password or uuid.uuid4().hex[:8]
+            
+            # Ensure unique login_id
+            existing_login = db.query(User).filter(User.phone == login_id).first()
+            if existing_login:
+                login_id = _generate_login_id(building_code, system_role)
+            
+            staff = User(
+                tenant_id=building.tenant_id if hasattr(building, 'tenant_id') else current_user.tenant_id,
+                outlet_id=building_id,
+                role=system_role,
+                phone=login_id,
+                name=staff_req.name,
+                email=staff_req.email,
+                password=password,
+                is_active=staff_req.is_active,
+            )
+            db.add(staff)
+            db.flush()
+            
+            created_staff.append(StaffResponseExtended(
+                id=staff.id,
+                outlet_id=staff.outlet_id,
+                role=staff.role,
+                role_display=_get_role_display(staff.role),
+                phone=staff.phone,
+                name=staff.name,
+                email=staff.email,
+                is_active=staff.is_active,
+                created_at=staff.created_at
+            ))
+        except Exception as e:
+            errors.append({"index": idx, "error": str(e)})
+    
+    db.commit()
+    
+    return {
+        "building_id": building_id,
+        "created_count": len(created_staff),
+        "errors_count": len(errors),
+        "created_staff": created_staff,
+        "errors": errors
+    }
+
+
+@router.patch("/buildings/{building_id}/staff/{user_id}", response_model=StaffResponseExtended)
+def update_staff_details(
+    building_id: UUID,
+    user_id: UUID,
+    payload: StaffCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Update staff member details"""
+    building = db.query(HotelBuilding).filter(HotelBuilding.id == building_id).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+    
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+    
+    staff = db.query(User).filter(User.id == user_id, User.outlet_id == building_id).first()
+    if not staff:
+        raise HTTPException(status_code=404, detail="Staff not found")
+    
+    # Validate and map role
+    system_role = _validate_and_map_role(payload.role)
+    
+    # Check phone uniqueness if changed
+    if payload.phone and payload.phone != staff.phone:
+        existing = db.query(User).filter(User.phone == payload.phone, User.id != user_id).first()
+        if existing:
+            raise HTTPException(status_code=400, detail="Phone number already in use")
+    
+    # Update fields
+    staff.role = system_role
+    if payload.phone:
+        staff.phone = payload.phone
+    staff.name = payload.name
+    if payload.email is not None:
+        staff.email = payload.email
+    if payload.password:
+        staff.password = payload.password
+    staff.is_active = payload.is_active
+    
+    db.commit()
+    db.refresh(staff)
+    
+    return StaffResponseExtended(
+        id=staff.id,
+        outlet_id=staff.outlet_id,
+        role=staff.role,
+        role_display=_get_role_display(staff.role),
+        phone=staff.phone,
+        name=staff.name,
+        email=staff.email,
+        is_active=staff.is_active,
+        created_at=staff.created_at
+    )
+
+
+@router.post("/buildings/{building_id}/staff/{user_id}/reset-password")
+def reset_staff_password_simple(
+    building_id: UUID,
+    user_id: UUID,
+    new_password: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Reset staff password (auto-generate if not provided)"""
+    import uuid
+    
+    building = db.query(HotelBuilding).filter(HotelBuilding.id == building_id).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+    
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+    
+    staff = db.query(User).filter(User.id == user_id, User.outlet_id == building_id).first()
+    if not staff:
+        raise HTTPException(status_code=404, detail="Staff not found")
+    
+    password = new_password or uuid.uuid4().hex[:8]
+    staff.password = password
+    db.commit()
+    db.refresh(staff)
+    
+    return {
+        "user_id": staff.id,
+        "name": staff.name,
+        "role_display": _get_role_display(staff.role),
+        "new_password": password,
+        "message": "Password reset successfully"
+    }
+
+
+@router.delete("/buildings/{building_id}/staff/{user_id}")
+def deactivate_staff_member(
+    building_id: UUID,
+    user_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Deactivate a staff member (soft delete)"""
+    building = db.query(HotelBuilding).filter(HotelBuilding.id == building_id).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+    
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+    
+    staff = db.query(User).filter(User.id == user_id, User.outlet_id == building_id).first()
+    if not staff:
+        raise HTTPException(status_code=404, detail="Staff not found")
+    
+    # Prevent deactivating the last building_manager
+    if staff.role == "building_manager":
+        managers = db.query(User).filter(
+            User.outlet_id == building_id,
+            User.role == "building_manager",
+            User.is_active == True
+        ).count()
+        if managers <= 1:
+            raise HTTPException(status_code=400, detail="Cannot deactivate the last building manager")
+    
+    staff.is_active = False
+    db.commit()
+    
+    return {
+        "status": "deactivated",
+        "user_id": user_id,
+        "name": staff.name,
+        "role_display": _get_role_display(staff.role),
+        "message": f"{staff.name} ({_get_role_display(staff.role)}) deactivated successfully"
+    }
+
+
+@router.patch("/buildings/{building_id}/staff/{user_id}/activate")
+def activate_staff_member(
+    building_id: UUID,
+    user_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Activate a previously deactivated staff member"""
+    building = db.query(HotelBuilding).filter(HotelBuilding.id == building_id).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+    
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+    
+    staff = db.query(User).filter(User.id == user_id, User.outlet_id == building_id).first()
+    if not staff:
+        raise HTTPException(status_code=404, detail="Staff not found")
+    
+    staff.is_active = True
+    db.commit()
+    db.refresh(staff)
+    
+    return {
+        "status": "activated",
+        "user_id": staff.id,
+        "name": staff.name,
+        "role_display": _get_role_display(staff.role),
+        "message": f"{staff.name} ({_get_role_display(staff.role)}) activated successfully"
+    }
+
+
+# ============================================================
+# Self-Service Endpoints (Staff can update their own credentials)
+# ============================================================
+
+class SelfPasswordUpdate(BaseModel):
+    """Staff self-service password update"""
+    current_password: str
+    new_password: str
+
+
+class SelfLoginIdUpdate(BaseModel):
+    """Staff self-service login ID (phone) update"""
+    current_password: str
+    new_login_id: str
+
+
+class SelfProfileUpdate(BaseModel):
+    """Staff self-service profile update"""
+    name: Optional[str] = None
+    email: Optional[EmailStr] = None
+    current_password: Optional[str] = None  # Required if changing email
+
+
+@router.post("/me/change-password")
+def change_own_password(
+    payload: SelfPasswordUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Staff can change their own password (requires current password)"""
+    # Verify current password
+    if current_user.password != payload.current_password:
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    
+    # Validate new password
+    if len(payload.new_password) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
+    
+    if payload.new_password == payload.current_password:
+        raise HTTPException(status_code=400, detail="New password must be different from current password")
+    
+    current_user.password = payload.new_password
+    db.commit()
+    db.refresh(current_user)
+    
+    return {
+        "message": "Password changed successfully",
+        "user_id": current_user.id,
+        "name": current_user.name,
+        "role_display": _get_role_display(current_user.role)
+    }
+
+
+@router.post("/me/change-login-id")
+def change_own_login_id(
+    payload: SelfLoginIdUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Staff can change their own login ID (phone field) - requires current password"""
+    # Verify current password
+    if current_user.password != payload.current_password:
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    
+    # Validate new login ID
+    new_login_id = payload.new_login_id.strip()
+    if not new_login_id:
+        raise HTTPException(status_code=400, detail="New login ID cannot be empty")
+    
+    if len(new_login_id) < 4:
+        raise HTTPException(status_code=400, detail="Login ID must be at least 4 characters")
+    
+    # Check if login ID is already in use by another user
+    existing = db.query(User).filter(User.phone == new_login_id, User.id != current_user.id).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="This login ID is already in use")
+    
+    # Check if it's the same as current
+    if new_login_id == current_user.phone:
+        raise HTTPException(status_code=400, detail="New login ID must be different from current")
+    
+    old_login_id = current_user.phone
+    current_user.phone = new_login_id
+    db.commit()
+    db.refresh(current_user)
+    
+    return {
+        "message": "Login ID changed successfully",
+        "user_id": current_user.id,
+        "name": current_user.name,
+        "role_display": _get_role_display(current_user.role),
+        "old_login_id": old_login_id,
+        "new_login_id": new_login_id
+    }
+
+
+@router.patch("/me/profile")
+def update_own_profile(
+    payload: SelfProfileUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Staff can update their own profile (name, email)"""
+    # If changing email, require current password for verification
+    if payload.email is not None and payload.email != current_user.email:
+        if not payload.current_password:
+            raise HTTPException(status_code=400, detail="Current password required to change email")
+        if current_user.password != payload.current_password:
+            raise HTTPException(status_code=400, detail="Current password is incorrect")
+        
+        # Check if email is already in use
+        existing = db.query(User).filter(User.email == payload.email, User.id != current_user.id).first()
+        if existing:
+            raise HTTPException(status_code=400, detail="Email already in use")
+    
+    update_data = payload.model_dump(exclude_unset=True, exclude={"current_password"})
+    
+    for field, value in update_data.items():
+        setattr(current_user, field, value)
+    
+    db.commit()
+    db.refresh(current_user)
+    
+    return {
+        "message": "Profile updated successfully",
+        "user_id": current_user.id,
+        "name": current_user.name,
+        "email": current_user.email,
+        "role_display": _get_role_display(current_user.role),
+        "login_id": current_user.phone
+    }
+
+
+@router.get("/me")
+def get_own_profile(
+    current_user: User = Depends(get_current_user)
+):
+    """Get current staff member's own profile"""
+    return {
+        "user_id": current_user.id,
+        "building_id": current_user.outlet_id,
+        "role": current_user.role,
+        "role_display": _get_role_display(current_user.role),
+        "login_id": current_user.phone,
+        "name": current_user.name,
+        "email": current_user.email,
+        "is_active": current_user.is_active,
+        "created_at": current_user.created_at
+    }

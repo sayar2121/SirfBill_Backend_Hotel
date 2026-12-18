@@ -53,3 +53,4 @@ from .hotel_finance import (
     HotelVendor,
     HotelPurchaseOrder,
 )
+from .hotel_property import HotelAmenity

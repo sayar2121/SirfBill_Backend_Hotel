@@ -501,3 +501,20 @@ class CheckoutSettlementRequest(BaseModel):
 
 # Import datetime for response schemas
 from datetime import datetime
+
+
+class AmenityCreate(BaseModel):
+    property_id: Optional[UUID] = None
+    name: str
+    category: str = "General"
+    icon: Optional[str] = None
+    description: Optional[str] = None
+    is_active: bool = True
+
+
+class AmenityUpdate(BaseModel):
+    name: Optional[str] = None
+    category: Optional[str] = None
+    icon: Optional[str] = None
+    description: Optional[str] = None
+    is_active: Optional[bool] = None

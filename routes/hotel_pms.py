@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Optional, List
 from uuid import UUID
 
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query, status, File, UploadFile, Form
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -696,6 +697,419 @@ async def update_building(
     db.refresh(building)
     
     return building
+
+
+# ============================================================
+# Building Department Users (Auto-created Logins) Management
+# ============================================================
+
+DEPARTMENT_ROLES = [
+    ("building_manager", "MGR", "Manager"),
+    ("front_desk", "FD", "Front Desk"),
+    ("housekeeping", "HK", "Housekeeping"),
+    ("inventory", "INV", "Inventory"),
+    ("accounts", "ACC", "Accounts"),
+]
+
+def _generate_login_id(building_code: str, prefix: str) -> str:
+    """Generate a unique login ID for department user"""
+    return f"BLD-{building_code}-{prefix}-{uuid.uuid4().hex[:4].upper()}"
+
+def _generate_password() -> str:
+    """Generate a random password"""
+    return uuid.uuid4().hex[:8]
+
+
+@router.get("/buildings/{building_id}/department-users")
+def list_building_department_users(
+    building_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List all department users for a building"""
+    building = db.query(HotelBuilding).filter(
+        HotelBuilding.id == building_id,
+        HotelBuilding.tenant_id == current_user.tenant_id
+    ).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+
+    dept_users = db.query(User).filter(User.outlet_id == building_id).all()
+    
+    result = {}
+    for u in dept_users:
+        result[u.role] = {
+            "user_id": u.id,
+            "login_id": u.phone,
+            "role": u.role,
+            "name": u.name,
+            "is_active": u.is_active,
+            "created_at": u.created_at,
+        }
+    
+    # Include missing roles with null info
+    for role, prefix, label in DEPARTMENT_ROLES:
+        if role not in result:
+            result[role] = {
+                "user_id": None,
+                "login_id": None,
+                "role": role,
+                "name": None,
+                "is_active": False,
+                "created_at": None,
+                "status": "not_created"
+            }
+        else:
+            result[role]["status"] = "active" if result[role]["is_active"] else "inactive"
+    
+    return {
+        "building_id": building_id,
+        "building_code": building.code,
+        "department_users": result
+    }
+
+
+@router.get("/buildings/{building_id}/department-users/{role}")
+def get_building_department_user(
+    building_id: UUID,
+    role: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get a specific department user for a building"""
+    valid_roles = [r[0] for r in DEPARTMENT_ROLES]
+    if role not in valid_roles:
+        raise HTTPException(status_code=400, detail=f"Invalid role. Valid roles: {valid_roles}")
+
+    building = db.query(HotelBuilding).filter(
+        HotelBuilding.id == building_id,
+        HotelBuilding.tenant_id == current_user.tenant_id
+    ).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+
+    dept_user = db.query(User).filter(
+        User.outlet_id == building_id,
+        User.role == role
+    ).first()
+
+    if not dept_user:
+        raise HTTPException(status_code=404, detail=f"{role} user not found for this building")
+
+    return {
+        "user_id": dept_user.id,
+        "login_id": dept_user.phone,
+        "role": dept_user.role,
+        "name": dept_user.name,
+        "is_active": dept_user.is_active,
+        "created_at": dept_user.created_at,
+    }
+
+
+class DepartmentUserUpdate(BaseModel):
+    name: Optional[str] = None
+    password: Optional[str] = None  # New password (optional)
+    is_active: Optional[bool] = None
+
+
+@router.patch("/buildings/{building_id}/department-users/{role}")
+def update_building_department_user(
+    building_id: UUID,
+    role: str,
+    payload: DepartmentUserUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update a department user (name, password, is_active)"""
+    valid_roles = [r[0] for r in DEPARTMENT_ROLES]
+    if role not in valid_roles:
+        raise HTTPException(status_code=400, detail=f"Invalid role. Valid roles: {valid_roles}")
+
+    building = db.query(HotelBuilding).filter(
+        HotelBuilding.id == building_id,
+        HotelBuilding.tenant_id == current_user.tenant_id
+    ).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+
+    dept_user = db.query(User).filter(
+        User.outlet_id == building_id,
+        User.role == role
+    ).first()
+
+    if not dept_user:
+        raise HTTPException(status_code=404, detail=f"{role} user not found for this building")
+
+    update_data = payload.model_dump(exclude_unset=True)
+    
+    for field, value in update_data.items():
+        if field == "password" and value:
+            # Hash the password if needed (currently storing plain text as per existing pattern)
+            setattr(dept_user, field, value)
+        else:
+            setattr(dept_user, field, value)
+
+    db.commit()
+    db.refresh(dept_user)
+
+    return {
+        "user_id": dept_user.id,
+        "login_id": dept_user.phone,
+        "role": dept_user.role,
+        "name": dept_user.name,
+        "is_active": dept_user.is_active,
+        "message": "Department user updated successfully"
+    }
+
+
+@router.post("/buildings/{building_id}/department-users/{role}/reset-password")
+def reset_department_user_password(
+    building_id: UUID,
+    role: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Reset password for a department user"""
+    valid_roles = [r[0] for r in DEPARTMENT_ROLES]
+    if role not in valid_roles:
+        raise HTTPException(status_code=400, detail=f"Invalid role. Valid roles: {valid_roles}")
+
+    building = db.query(HotelBuilding).filter(
+        HotelBuilding.id == building_id,
+        HotelBuilding.tenant_id == current_user.tenant_id
+    ).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+
+    # Verify access
+    if current_user.role not in ["hotel_admin", "building_manager"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this building")
+
+    dept_user = db.query(User).filter(
+        User.outlet_id == building_id,
+        User.role == role
+    ).first()
+
+    if not dept_user:
+        raise HTTPException(status_code=404, detail=f"{role} user not found for this building")
+
+    new_password = _generate_password()
+    dept_user.password = new_password
+    db.commit()
+    db.refresh(dept_user)
+
+    return {
+        "user_id": dept_user.id,
+        "login_id": dept_user.phone,
+        "role": dept_user.role,
+        "name": dept_user.name,
+        "new_password": new_password,
+        "message": "Password reset successfully"
+    }
+
+
+@router.delete("/buildings/{building_id}/department-users/{role}")
+def delete_building_department_user(
+    building_id: UUID,
+    role: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a department user"""
+    valid_roles = [r[0] for r in DEPARTMENT_ROLES]
+    if role not in valid_roles:
+        raise HTTPException(status_code=400, detail=f"Invalid role. Valid roles: {valid_roles}")
+
+    building = db.query(HotelBuilding).filter(
+        HotelBuilding.id == building_id,
+        HotelBuilding.tenant_id == current_user.tenant_id
+    ).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+
+    # Verify access - only hotel_admin can delete
+    if current_user.role != "hotel_admin":
+        raise HTTPException(status_code=403, detail="Only hotel_admin can delete department users")
+
+    dept_user = db.query(User).filter(
+        User.outlet_id == building_id,
+        User.role == role
+    ).first()
+
+    if not dept_user:
+        raise HTTPException(status_code=404, detail=f"{role} user not found for this building")
+
+    db.delete(dept_user)
+    db.commit()
+
+    return {
+        "message": f"{role} user deleted successfully",
+        "role": role
+    }
+
+
+@router.post("/buildings/{building_id}/department-users/recreate")
+def recreate_building_department_users(
+    building_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Recreate all missing department users for a building"""
+    building = db.query(HotelBuilding).filter(
+        HotelBuilding.id == building_id,
+        HotelBuilding.tenant_id == current_user.tenant_id
+    ).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+
+    # Verify access - only hotel_admin can recreate
+    if current_user.role != "hotel_admin":
+        raise HTTPException(status_code=403, detail="Only hotel_admin can recreate department users")
+
+    # Get existing users
+    existing_users = db.query(User).filter(User.outlet_id == building_id).all()
+    existing_roles = {u.role for u in existing_users}
+
+    created_logins = {}
+    building_code = building.code
+
+    for role, prefix, label in DEPARTMENT_ROLES:
+        if role in existing_roles:
+            # Skip if already exists
+            existing = next(u for u in existing_users if u.role == role)
+            created_logins[role] = {
+                "user_id": existing.id,
+                "login_id": existing.phone,
+                "role": role,
+                "name": existing.name,
+                "status": "already_exists"
+            }
+            continue
+
+        # Create new user
+        login_id = _generate_login_id(building_code, prefix)
+        raw_password = _generate_password()
+        name = f"{building.name} {label}"
+        
+        dept_user = User(
+            tenant_id=building.tenant_id,
+            outlet_id=building.id,
+            role=role,
+            phone=login_id,
+            name=name,
+            password=raw_password,
+            is_active=True,
+        )
+        db.add(dept_user)
+        db.flush()
+        
+        created_logins[role] = {
+            "user_id": dept_user.id,
+            "login_id": login_id,
+            "password": raw_password,
+            "role": role,
+            "name": name,
+            "status": "created"
+        }
+
+    db.commit()
+
+    return {
+        "building_id": building_id,
+        "building_code": building_code,
+        "department_users": created_logins,
+        "message": "Missing department users recreated successfully"
+    }
+
+
+@router.post("/buildings/{building_id}/department-users/{role}/recreate")
+def recreate_single_department_user(
+    building_id: UUID,
+    role: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Recreate a single department user (deletes existing and creates new)"""
+    valid_roles = [r[0] for r in DEPARTMENT_ROLES]
+    if role not in valid_roles:
+        raise HTTPException(status_code=400, detail=f"Invalid role. Valid roles: {valid_roles}")
+
+    building = db.query(HotelBuilding).filter(
+        HotelBuilding.id == building_id,
+        HotelBuilding.tenant_id == current_user.tenant_id
+    ).first()
+    if not building:
+        raise HTTPException(status_code=404, detail="Building not found")
+
+    # Verify access - only hotel_admin can recreate
+    if current_user.role != "hotel_admin":
+        raise HTTPException(status_code=403, detail="Only hotel_admin can recreate department users")
+
+    # Find role config
+    role_config = next((r for r in DEPARTMENT_ROLES if r[0] == role), None)
+    prefix = role_config[1]
+    label = role_config[2]
+
+    # Delete existing if any
+    existing = db.query(User).filter(
+        User.outlet_id == building_id,
+        User.role == role
+    ).first()
+    
+    if existing:
+        db.delete(existing)
+        db.flush()
+
+    # Create new user
+    login_id = _generate_login_id(building.code, prefix)
+    raw_password = _generate_password()
+    name = f"{building.name} {label}"
+    
+    dept_user = User(
+        tenant_id=building.tenant_id,
+        outlet_id=building.id,
+        role=role,
+        phone=login_id,
+        name=name,
+        password=raw_password,
+        is_active=True,
+    )
+    db.add(dept_user)
+    db.commit()
+    db.refresh(dept_user)
+
+    return {
+        "user_id": dept_user.id,
+        "login_id": login_id,
+        "password": raw_password,
+        "role": role,
+        "name": name,
+        "message": f"{role} user recreated successfully"
+    }
 
 
 @router.get("/properties/{property_id}/full-details")
@@ -1871,3 +2285,85 @@ def get_dashboard_analytics(property_id: Optional[UUID] = None, db: Session = De
         "booking_sources": booking_sources,
         "room_type_performance": room_type_performance,
     }
+
+
+# --- Amenities CRUD ---
+@router.get("/amenities")
+def list_amenities(
+    property_id: Optional[UUID] = None,
+    category: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from models.hotel_property import HotelAmenity
+
+    property_id = property_id or current_user.outlet_id
+    if not property_id:
+        raise HTTPException(status_code=400, detail="property_id is required")
+
+    query = db.query(HotelAmenity).filter(HotelAmenity.property_id == property_id)
+    if category:
+        query = query.filter(HotelAmenity.category == category)
+    return query.order_by(HotelAmenity.created_at.desc()).all()
+
+
+@router.post("/amenities", status_code=status.HTTP_201_CREATED)
+def create_amenity(
+    payload: "AmenityCreate",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from models.hotel_property import HotelAmenity
+    from schemas.hotel import AmenityCreate
+
+    property_id = payload.property_id or current_user.outlet_id
+    if not property_id:
+        raise HTTPException(status_code=400, detail="property_id is required")
+
+    data = payload.model_dump()
+    data["property_id"] = property_id
+    data["tenant_id"] = current_user.tenant_id or current_user.id
+    amenity = HotelAmenity(**data)
+    db.add(amenity)
+    db.commit()
+    db.refresh(amenity)
+    return amenity
+
+
+@router.put("/amenities/{amenity_id}")
+@router.patch("/amenities/{amenity_id}")
+def update_amenity(
+    amenity_id: UUID,
+    payload: "AmenityUpdate",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from models.hotel_property import HotelAmenity
+    from schemas.hotel import AmenityUpdate
+
+    amenity = db.query(HotelAmenity).filter(HotelAmenity.id == amenity_id).first()
+    if not amenity:
+        raise HTTPException(status_code=404, detail="Amenity not found")
+
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(amenity, k, v)
+    db.commit()
+    db.refresh(amenity)
+    return amenity
+
+
+@router.delete("/amenities/{amenity_id}")
+def delete_amenity(
+    amenity_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from models.hotel_property import HotelAmenity
+
+    amenity = db.query(HotelAmenity).filter(HotelAmenity.id == amenity_id).first()
+    if not amenity:
+        raise HTTPException(status_code=404, detail="Amenity not found")
+
+    db.delete(amenity)
+    db.commit()
+    return {"status": "Deleted", "id": str(amenity_id)}
