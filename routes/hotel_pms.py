@@ -40,6 +40,7 @@ from schemas.hotel import (
     RoomCategoryCreate,
     RoomCategoryResponse,
     RoomCreate,
+    RoomResponse,
     RoomStatusUpdate,
     GuestCreate,
     GuestIDCreate,
@@ -1560,6 +1561,10 @@ def get_building_floors_with_rooms(
                 "category_id": room.category_id,
                 "status": room.status,
                 "is_active": room.is_active,
+                "bed_config": room.bed_config,
+                "floor_number": room.floor_number,
+                "amenities": room.amenities or [],
+                "photos": room.photos or [],
             })
         
         result.append({
@@ -2216,7 +2221,7 @@ def list_reservations(
     return query.order_by(HotelReservation.created_at.desc()).limit(100).all()
 
 
-@router.get("/reservations/calendar")
+@router.get("/reservations/calendar", response_model=dict)
 def get_reservation_calendar(
     property_id: UUID,
     start_date: date = Query(...),
@@ -2248,7 +2253,27 @@ def get_reservation_calendar(
         reservations_query = reservations_query.distinct()
     
     reservations = reservations_query.all()
-    return {"rooms": rooms, "reservations": reservations}
+    # Convert rooms to dict with amenities and photos
+    rooms_data = [
+        {
+            "id": room.id,
+            "tenant_id": room.tenant_id,
+            "property_id": room.property_id,
+            "building_id": room.building_id,
+            "floor_id": room.floor_id,
+            "floor_number": room.floor_number,
+            "category_id": room.category_id,
+            "room_number": room.room_number,
+            "bed_config": room.bed_config,
+            "status": room.status,
+            "is_active": room.is_active,
+            "amenities": room.amenities or [],
+            "photos": room.photos or [],
+            "created_at": room.created_at,
+        }
+        for room in rooms
+    ]
+    return {"rooms": rooms_data, "reservations": reservations}
 
 
 @router.post("/reservations/{reservation_id}/check-in")

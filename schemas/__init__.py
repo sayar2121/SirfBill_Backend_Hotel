@@ -20,6 +20,7 @@ from .restaurant_subscription import (
     CreateSubscriptionOrderRequest,
     VerifySubscriptionPaymentRequest,
     SubscriptionInvoiceResponse,
+    BranchSubscriptionStatus,
 )
 from .hardware import (
     HardwareProductBase,

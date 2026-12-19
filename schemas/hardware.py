@@ -14,7 +14,7 @@ class HardwareProductBase(BaseModel):
     model_number: Optional[str] = Field(None, max_length=100, description="Model number")
     short_description: Optional[str] = Field(None, description="Short description")
     description: Optional[str] = Field(None, description="Full description")
-    specifications: List[Any] = Field(default_factory=dict, description="Technical specifications")
+    specifications: dict = Field(default_factory=dict, description="Technical specifications")
     features: List[Any] = Field(default_factory=list, description="Key features")
     price: Decimal = Field(..., ge=0, description="Base price")
     offer_price: Optional[Decimal] = Field(None, ge=0, description="Offer/discounted price")
@@ -43,7 +43,7 @@ class HardwareProductUpdate(BaseModel):
     model_number: Optional[str] = Field(None, max_length=100)
     short_description: Optional[str] = None
     description: Optional[str] = None
-    specifications: Optional[List[Any]] = None
+    specifications: Optional[dict] = None
     features: Optional[List[Any]] = None
     price: Optional[Decimal] = Field(None, ge=0)
     offer_price: Optional[Decimal] = Field(None, ge=0)

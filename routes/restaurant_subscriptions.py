@@ -33,6 +33,7 @@ from schemas import (
     CreateSubscriptionOrderRequest,
     VerifySubscriptionPaymentRequest,
     SubscriptionInvoiceResponse,
+    BranchSubscriptionStatus,
 )
 from dependencies import get_current_user, get_admin_user, check_active_subscription
 from utils.timezone import get_current_time
@@ -415,6 +416,103 @@ def get_my_subscription(
         raise HTTPException(status_code=404, detail="No subscription found")
     
     return subscription
+
+
+# ============================================================
+# Branch/Outlet Subscription Management
+# ============================================================
+
+@router.get("/branches", response_model=List[BranchSubscriptionStatus])
+def list_branches_with_subscription(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    List all outlets/branches for the current tenant with their subscription status.
+    Returns outlets with subscription info (active, expired, none).
+    """
+    tenant_id = current_user.tenant_id
+    if not tenant_id:
+        raise HTTPException(status_code=400, detail="User not associated with a tenant")
+    
+    # Get all outlets for this tenant
+    outlets = db.query(RestaurantOutlet).filter(
+        RestaurantOutlet.tenant_id == tenant_id,
+        RestaurantOutlet.is_active == True
+    ).order_by(RestaurantOutlet.name).all()
+    
+    now = get_current_time()
+    result = []
+    
+    for outlet in outlets:
+        # Get subscription for this outlet
+        subscription = db.query(TenantSubscription).filter(
+            TenantSubscription.tenant_id == tenant_id,
+            TenantSubscription.outlet_id == outlet.id
+        ).order_by(TenantSubscription.expires_at.desc()).first()
+        
+        has_subscription = subscription is not None
+        is_active = False
+        subscription_status = None
+        plan_name = None
+        plan_code = None
+        expires_at = None
+        days_remaining = None
+        auto_renew = True
+        
+        if subscription:
+            subscription_status = subscription.status
+            is_active = (
+                subscription.expires_at > now and 
+                subscription.status not in ("CANCELLED", "PENDING_PAYMENT", "EXPIRED")
+            )
+            if subscription.plan:
+                plan_name = subscription.plan.name
+                plan_code = subscription.plan.plan_code
+            expires_at = subscription.expires_at
+            if subscription.expires_at:
+                delta = subscription.expires_at - now
+                days_remaining = max(0, delta.days)
+            auto_renew = subscription.auto_renew
+        
+        result.append(BranchSubscriptionStatus(
+            outlet_id=outlet.id,
+            outlet_name=outlet.name,
+            outlet_code=outlet.code,
+            address=outlet.address,
+            phone=outlet.phone,
+            is_active=outlet.is_active,
+            has_subscription=has_subscription,
+            subscription_status=subscription_status,
+            plan_name=plan_name,
+            plan_code=plan_code,
+            expires_at=expires_at,
+            days_remaining=days_remaining,
+            auto_renew=auto_renew
+        ))
+    
+    return result
+
+
+@router.get("/plans/public", response_model=List[SubscriptionPlanResponse])
+def list_public_subscription_plans(
+    active_only: bool = Query(True, description="Show only active plans"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    List all available subscription plans for purchase (public access for authenticated users).
+    Does not require admin privileges - used by frontend for plan selection.
+    """
+    tenant_id = current_user.tenant_id
+    if not tenant_id:
+        raise HTTPException(status_code=400, detail="User not associated with a tenant")
+    
+    query = db.query(SubscriptionPlan)
+    if active_only:
+        query = query.filter(SubscriptionPlan.is_active == True)
+    plans = query.order_by(SubscriptionPlan.sort_order, SubscriptionPlan.price).all()
+    return plans
 
 
 # ============================================================

@@ -132,6 +132,25 @@ class FloorResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class RoomResponse(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    property_id: UUID
+    building_id: Optional[UUID] = None
+    floor_id: Optional[UUID] = None
+    floor_number: int
+    category_id: UUID
+    room_number: str
+    bed_config: str
+    status: str
+    is_active: bool
+    amenities: List[str] = Field(default_factory=list)
+    photos: List[str] = Field(default_factory=list)
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class RoomStatusUpdate(BaseModel):
     status: str
 

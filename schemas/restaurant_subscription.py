@@ -181,3 +181,21 @@ class SubscriptionInvoiceResponse(BaseModel):
     payment_reference: Optional[str] = None
     subscription_period_start: datetime
     subscription_period_end: datetime
+
+
+# Branch/Outlet subscription status
+class BranchSubscriptionStatus(BaseModel):
+    """Outlet/branch with its subscription status"""
+    outlet_id: UUID
+    outlet_name: str
+    outlet_code: Optional[str] = None
+    address: Optional[str] = None
+    phone: Optional[str] = None
+    is_active: bool
+    has_subscription: bool
+    subscription_status: Optional[str] = None
+    plan_name: Optional[str] = None
+    plan_code: Optional[str] = None
+    expires_at: Optional[datetime] = None
+    days_remaining: Optional[int] = None
+    auto_renew: bool = True
