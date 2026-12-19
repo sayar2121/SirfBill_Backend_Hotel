@@ -35,6 +35,7 @@ from models.hotel_reservation import (
 )
 from schemas.hotel import (
     PropertyCreate,
+    PropertyUpdate,
     BuildingCreate,
     BuildingUpdate,
     RoomCategoryCreate,
@@ -168,6 +169,40 @@ def list_properties(db: Session = Depends(get_db), current_user: User = Depends(
         })
     
     return result
+
+
+@router.patch("/properties/{property_id}")
+def update_property(
+    property_id: UUID,
+    payload: PropertyUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update property details (hotel_admin only)"""
+    # Verify user is hotel_admin for this property
+    if current_user.role != "hotel_admin":
+        raise HTTPException(status_code=403, detail="Only hotel_admin can update property")
+    
+    prop = db.query(HotelProperty).filter(
+        HotelProperty.id == property_id,
+        HotelProperty.tenant_id == current_user.tenant_id
+    ).first()
+    
+    if not prop:
+        raise HTTPException(status_code=404, detail="Property not found")
+    
+    # Verify the user is admin for this specific property
+    if current_user.outlet_id != property_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this property")
+    
+    update_data = payload.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(prop, field, value)
+    
+    db.commit()
+    db.refresh(prop)
+    
+    return prop
 
 
 @router.get("/debug/auth")

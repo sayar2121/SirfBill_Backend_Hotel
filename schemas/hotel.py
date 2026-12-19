@@ -20,6 +20,22 @@ class PropertyCreate(BaseModel):
     tax_config: Dict[str, Any] = Field(default_factory=dict)
 
 
+class PropertyUpdate(BaseModel):
+    name: Optional[str] = None
+    code: Optional[str] = None
+    address: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    gstin: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    check_in_time: Optional[str] = None
+    check_out_time: Optional[str] = None
+    cform_config: Optional[Dict[str, Any]] = None
+    tax_config: Optional[Dict[str, Any]] = None
+    is_active: Optional[bool] = None
+
+
 class BuildingCreate(BaseModel):
     property_id: Optional[UUID] = None
     name: str
