@@ -46,8 +46,6 @@ class BuildingUpdate(BaseModel):
     total_floors: Optional[int] = None
     address: Optional[str] = None
     amenities: Optional[List[str]] = None
-    has_elevator: Optional[bool] = None
-    has_parking: Optional[bool] = None
     is_active: Optional[bool] = None
     is_main: Optional[bool] = None
 

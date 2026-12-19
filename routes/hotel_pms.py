@@ -221,8 +221,6 @@ async def create_building(
     total_floors: int = Form(1),
     address: Optional[str] = Form(None),
     amenities: Optional[str] = Form(None),
-    has_elevator: bool = Form(True),
-    has_parking: bool = Form(False),
     is_active: bool = Form(True),
     profile_image: Optional[UploadFile] = File(None),
     photos: Optional[List[UploadFile]] = File(None),
@@ -261,8 +259,6 @@ async def create_building(
         total_floors=total_floors,
         address=address,
         amenities=amenities_list,
-        has_elevator=has_elevator,
-        has_parking=has_parking,
         is_active=is_active,
     )
     db.add(b)
@@ -723,8 +719,6 @@ async def update_building(
     total_floors: Optional[int] = Form(None),
     address: Optional[str] = Form(None),
     amenities: Optional[str] = Form(None),  # JSON string array
-    has_elevator: Optional[bool] = Form(None),
-    has_parking: Optional[bool] = Form(None),
     is_active: Optional[bool] = Form(None),
     is_main: Optional[bool] = Form(None),
     # File uploads for licenses
@@ -776,10 +770,6 @@ async def update_building(
             update_data["amenities"] = json.loads(amenities)
         except json.JSONDecodeError:
             raise HTTPException(status_code=400, detail="Invalid JSON in amenities")
-    if has_elevator is not None:
-        update_data["has_elevator"] = has_elevator
-    if has_parking is not None:
-        update_data["has_parking"] = has_parking
     if is_active is not None:
         update_data["is_active"] = is_active
     if is_main is not None:
