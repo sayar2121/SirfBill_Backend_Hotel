@@ -1717,6 +1717,83 @@ def get_room_category(
     return category
 
 
+@router.put("/room-categories/{category_id}", response_model=RoomCategoryResponse)
+@router.patch("/room-categories/{category_id}", response_model=RoomCategoryResponse)
+async def update_room_category(
+    category_id: UUID,
+    name: Optional[str] = Form(None),
+    base_price: Optional[Decimal] = Form(None),
+    max_adults: Optional[int] = Form(None),
+    max_children: Optional[int] = Form(None),
+    standard_occupancy: Optional[int] = Form(None),
+    extra_bed_charge: Optional[Decimal] = Form(None),
+    amenities: Optional[str] = Form(None),
+    photos: Optional[List[UploadFile]] = File(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    import json, os, shutil
+
+    category = db.query(HotelRoomCategory).filter(
+        HotelRoomCategory.id == category_id,
+        HotelRoomCategory.tenant_id == current_user.tenant_id,
+    ).first()
+    if not category:
+        raise HTTPException(status_code=404, detail="Room category not found")
+
+    if name is not None:
+        category.name = name
+    if base_price is not None:
+        category.base_price = base_price
+    if max_adults is not None:
+        category.max_adults = max_adults
+    if max_children is not None:
+        category.max_children = max_children
+    if standard_occupancy is not None:
+        category.standard_occupancy = standard_occupancy
+    if extra_bed_charge is not None:
+        category.extra_bed_charge = extra_bed_charge
+    if amenities is not None:
+        try:
+            category.amenities = json.loads(amenities)
+        except json.JSONDecodeError:
+            category.amenities = [a.strip().strip('"').strip("'") for a in amenities.strip("[]").split(",") if a.strip()]
+
+    if photos:
+        upload_dir = os.path.join("uploads", "room_categories", str(category.id))
+        os.makedirs(upload_dir, exist_ok=True)
+        photo_urls = list(category.photos or [])
+        for img in photos:
+            if img and img.filename:
+                img_path = os.path.join(upload_dir, img.filename)
+                with open(img_path, "wb") as f:
+                    shutil.copyfileobj(img.file, f)
+                photo_urls.append(f"/uploads/room_categories/{category.id}/{img.filename}")
+        category.photos = photo_urls
+
+    db.commit()
+    db.refresh(category)
+    return category
+
+
+@router.delete("/room-categories/{category_id}")
+def delete_room_category(
+    category_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    category = db.query(HotelRoomCategory).filter(
+        HotelRoomCategory.id == category_id,
+        HotelRoomCategory.tenant_id == current_user.tenant_id,
+    ).first()
+    if not category:
+        raise HTTPException(status_code=404, detail="Room category not found")
+
+    db.delete(category)
+    db.commit()
+    return {"status": "Deleted", "id": str(category_id)}
+
+
 def _save_room_photos(files: list[UploadFile], property_id: UUID, room_id: UUID) -> list[str]:
     """Save room photos to uploads/rooms/ folder"""
     upload_dir = f"uploads/rooms/{property_id}/{room_id}"
