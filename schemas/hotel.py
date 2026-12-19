@@ -32,8 +32,6 @@ class BuildingCreate(BaseModel):
     total_floors: int = 1
     address: Optional[str] = None
     amenities: List[str] = Field(default_factory=list)
-    has_elevator: bool = True
-    has_parking: bool = False
     is_active: bool = True
     is_main: bool = False  # Mark as main/primary building
 

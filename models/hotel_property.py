@@ -52,8 +52,8 @@ class HotelBuilding(Base):
     total_floors = Column(Integer, default=1)
     address = Column(Text, nullable=True)
     amenities = Column(JSONB, default=list)
-    has_elevator = Column(Boolean, default=True)
-    has_parking = Column(Boolean, default=False)
+    profile_image_url = Column(Text, nullable=True)
+    photos = Column(JSONB, default=list)
     is_active = Column(Boolean, default=True)
     is_main = Column(Boolean, default=False, index=True)  # Main/primary building flag
     created_at = Column(DateTime, default=datetime.utcnow)

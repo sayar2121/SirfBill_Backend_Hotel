@@ -9,7 +9,8 @@ from typing import Optional, List
 from uuid import UUID
 
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, HTTPException, Query, status, File, UploadFile, Form
+from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form
+from typing import Optional, List
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -195,11 +196,42 @@ def _generate_building_code(db: Session, property_id: UUID) -> str:
     return uuid.uuid4().hex[:4].upper()
 
 
+@router.get("/buildings/{building_id}")
+def get_building(building_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    b = db.query(HotelBuilding).filter(HotelBuilding.id == building_id).first()
+    if not b:
+        raise HTTPException(status_code=404, detail="Building not found")
+    users = db.query(User).filter(User.outlet_id == b.id).all()
+    logins = [
+        {"user_id": u.id, "role": u.role, "login_id": u.phone, "password": u.password, "name": u.name}
+        for u in users
+    ]
+    return {"building": b, "logins": logins}
+
+
 @router.post("/buildings", status_code=status.HTTP_201_CREATED)
-def create_building(payload: BuildingCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    print(f"DEBUG: Building creation by user {current_user.id} ({current_user.role}) for property {current_user.outlet_id}")
-    
-    property_id = payload.property_id or current_user.outlet_id
+async def create_building(
+    name: str = Form(...),
+    property_id: Optional[UUID] = Form(None),
+    code: Optional[str] = Form(None),
+    trade_licence_no: Optional[str] = Form(None),
+    gst_no: Optional[str] = Form(None),
+    fire_licence_no: Optional[str] = Form(None),
+    description: Optional[str] = Form(None),
+    total_floors: int = Form(1),
+    address: Optional[str] = Form(None),
+    amenities: Optional[str] = Form(None),
+    has_elevator: bool = Form(True),
+    has_parking: bool = Form(False),
+    is_active: bool = Form(True),
+    profile_image: Optional[UploadFile] = File(None),
+    photos: Optional[List[UploadFile]] = File(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    import json, os, shutil
+
+    property_id = property_id or current_user.outlet_id
     if not property_id:
         raise HTTPException(status_code=400, detail="property_id is required")
 
@@ -207,14 +239,72 @@ def create_building(payload: BuildingCreate, db: Session = Depends(get_db), curr
     if not prop:
         raise HTTPException(status_code=404, detail="Property not found")
 
-    data = payload.model_dump()
-    data["property_id"] = property_id
-    data["tenant_id"] = prop.tenant_id
-    raw_code = (data.get("code") or "").strip().upper()
-    data["code"] = raw_code if raw_code else _generate_building_code(db, property_id)
-    b = HotelBuilding(**data)
+    amenities_list = []
+    if amenities:
+        try:
+            amenities_list = json.loads(amenities)
+        except json.JSONDecodeError:
+            amenities_list = [a.strip().strip('"').strip("'") for a in amenities.strip("[]").split(",") if a.strip()]
+
+    raw_code = (code or "").strip().upper()
+    final_code = raw_code if raw_code else _generate_building_code(db, property_id)
+
+    b = HotelBuilding(
+        tenant_id=prop.tenant_id,
+        property_id=property_id,
+        name=name,
+        code=final_code,
+        trade_licence_no=trade_licence_no,
+        gst_no=gst_no,
+        fire_licence_no=fire_licence_no,
+        description=description,
+        total_floors=total_floors,
+        address=address,
+        amenities=amenities_list,
+        has_elevator=has_elevator,
+        has_parking=has_parking,
+        is_active=is_active,
+    )
     db.add(b)
     db.flush()
+
+    # Use absolute path for uploads
+    base_upload_dir = os.path.abspath("uploads")
+    upload_dir = os.path.join(base_upload_dir, "buildings", str(b.id))
+    os.makedirs(upload_dir, exist_ok=True)
+
+    print(f"DEBUG: Upload dir = {upload_dir}")
+    print(f"DEBUG: profile_image = {profile_image}")
+    print(f"DEBUG: photos = {photos}")
+
+    if profile_image and profile_image.filename:
+        print(f"DEBUG: Processing profile_image: {profile_image.filename}, content_type: {profile_image.content_type}")
+        # Read file content
+        content = await profile_image.read()
+        print(f"DEBUG: Profile image size: {len(content)} bytes")
+        
+        prof_path = os.path.join(upload_dir, f"profile_{profile_image.filename}")
+        with open(prof_path, "wb") as f:
+            f.write(content)
+        b.profile_image_url = f"/uploads/buildings/{b.id}/profile_{profile_image.filename}"
+        print(f"DEBUG: Saved profile to {prof_path}")
+
+    photo_urls = []
+    if photos:
+        print(f"DEBUG: Photos list length: {len(photos)}")
+        for idx, img in enumerate(photos):
+            print(f"DEBUG: Photo[{idx}] = {img}")
+            if img and img.filename:
+                print(f"DEBUG: Processing photo: {img.filename}, content_type: {img.content_type}")
+                content = await img.read()
+                print(f"DEBUG: Photo size: {len(content)} bytes")
+                
+                img_path = os.path.join(upload_dir, img.filename)
+                with open(img_path, "wb") as f:
+                    f.write(content)
+                photo_urls.append(f"/uploads/buildings/{b.id}/{img.filename}")
+                print(f"DEBUG: Saved photo to {img_path}")
+    b.photos = photo_urls
 
     # Auto-create building-level logins for all departments
     building_code = b.code
@@ -222,11 +312,11 @@ def create_building(payload: BuildingCreate, db: Session = Depends(get_db), curr
     
     # Define all department roles with prefixes
     departments = [
-        ("building_manager", "MGR", f"{payload.name} Manager"),
-        ("front_desk", "FD", f"{payload.name} Front Desk"),
-        ("housekeeping", "HK", f"{payload.name} Housekeeping"),
-        ("inventory", "INV", f"{payload.name} Inventory"),
-        ("accounts", "ACC", f"{payload.name} Accounts"),
+        ("building_manager", "MGR", f"{name} Manager"),
+        ("front_desk", "FD", f"{name} Front Desk"),
+        ("housekeeping", "HK", f"{name} Housekeeping"),
+        ("inventory", "INV", f"{name} Inventory"),
+        ("accounts", "ACC", f"{name} Accounts"),
     ]
     
     for role, prefix, name in departments:
@@ -254,7 +344,7 @@ def create_building(payload: BuildingCreate, db: Session = Depends(get_db), curr
     db.refresh(b)
 
     # Auto-create floors based on total_floors
-    total_floors = payload.total_floors or 1
+    # total_floors is already available from the Form parameter
     created_floors = []
     for i in range(total_floors):
         if i == 0:
@@ -641,6 +731,9 @@ async def update_building(
     trade_licence: Optional[UploadFile] = File(None, description="Trade License (PDF/Image)"),
     gst_certificate: Optional[UploadFile] = File(None, description="GST Certificate (PDF/Image)"),
     fire_licence: Optional[UploadFile] = File(None, description="Fire License (PDF/Image)"),
+    # File uploads for building images
+    profile_image: Optional[UploadFile] = File(None, description="Building profile image"),
+    photos: Optional[List[UploadFile]] = File(None, description="Building photos"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -769,6 +862,36 @@ async def update_building(
     if fire_licence:
         file_path = _save_license_file(fire_licence, building_id, "fire_licence")
         building.fire_licence_file = file_path
+
+    # Handle profile image upload
+    if profile_image and profile_image.filename:
+        import os
+        base_upload_dir = os.path.abspath("uploads")
+        upload_dir = os.path.join(base_upload_dir, "buildings", str(building_id))
+        os.makedirs(upload_dir, exist_ok=True)
+        
+        content = await profile_image.read()
+        prof_path = os.path.join(upload_dir, f"profile_{profile_image.filename}")
+        with open(prof_path, "wb") as f:
+            f.write(content)
+        building.profile_image_url = f"/uploads/buildings/{building_id}/profile_{profile_image.filename}"
+
+    # Handle photos upload
+    if photos:
+        import os
+        base_upload_dir = os.path.abspath("uploads")
+        upload_dir = os.path.join(base_upload_dir, "buildings", str(building_id))
+        os.makedirs(upload_dir, exist_ok=True)
+        
+        photo_urls = list(building.photos or [])
+        for img in photos:
+            if img and img.filename:
+                content = await img.read()
+                img_path = os.path.join(upload_dir, img.filename)
+                with open(img_path, "wb") as f:
+                    f.write(content)
+                photo_urls.append(f"/uploads/buildings/{building_id}/{img.filename}")
+        building.photos = photo_urls
 
     db.commit()
     db.refresh(building)
@@ -1204,6 +1327,7 @@ def get_property_full_details(property_id: UUID, db: Session = Depends(get_db), 
             logins[u.role] = {
                 "user_id": u.id,
                 "login_id": u.phone,
+                "password": u.password,
                 "role": u.role,
                 "name": u.name,
             }
@@ -1212,6 +1336,18 @@ def get_property_full_details(property_id: UUID, db: Session = Depends(get_db), 
             "id": b.id,
             "name": b.name,
             "code": b.code,
+            "address": b.address,
+            "description": b.description,
+            "trade_licence_no": b.trade_licence_no,
+            "gst_no": b.gst_no,
+            "fire_licence_no": b.fire_licence_no,
+            "trade_licence_file": getattr(b, "trade_licence_file", None),
+            "gst_certificate_file": getattr(b, "gst_certificate_file", None),
+            "fire_licence_file": getattr(b, "fire_licence_file", None),
+            "amenities": b.amenities,
+            "profile_image_url": b.profile_image_url,
+            "photos": b.photos,
+            "is_active": b.is_active,
             "logins": logins,
             "total_floors": b.total_floors,
             "is_main": b.is_main,
