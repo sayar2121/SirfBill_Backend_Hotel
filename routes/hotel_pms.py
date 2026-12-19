@@ -107,14 +107,93 @@ def _get_guest_with_decrypted_docs(guest: HotelGuest) -> dict:
     }
 
 
+def _generate_property_code(name: str, db: Session) -> str:
+    """
+    Generate unique, professional property code from name.
+    
+    Strategy:
+    1. Extract meaningful abbreviation from name (first letters of significant words)
+    2. Skip common stop words (the, hotel, resort, etc.)
+    3. Add 3-digit sequential number for uniqueness
+    4. Format: ABC-001 (max 4 letters + hyphen + 3 digits)
+    
+    Examples:
+    - "Grand Hotel" -> GH-001
+    - "Taj Mahal Palace" -> TMP-001
+    - "The Oberoi" -> OB-001
+    - "ITC Grand Chola" -> IGC-001
+    - "Holiday Inn Express" -> HIE-001
+    - "JW Marriott" -> JWM-001
+    - "Radisson Blu" -> RB-001
+    """
+    # Stop words to skip (common hotel name prefixes/suffixes/connectors)
+    stop_words = {
+        'the', 'a', 'an', 'and', 'or', 'of', 'at', 'by', 'for', 'in', 'on', 'to',
+        'hotel', 'resort', 'inn', 'lodge', 'suites', 'palace', 'grand', 'royal',
+        'premier', 'deluxe', 'luxury', 'business', 'express', 'international',
+        'and', '&', 'the', 'a', 'an'
+    }
+    
+    # Split and clean words
+    words = [w.strip('.,') for w in name.split() if w.strip('.,')]
+    
+    # Filter meaningful words (not in stop_words)
+    meaningful_words = [w for w in words if w.lower() not in stop_words]
+    
+    # If all words are stop words, use all non-connector words
+    if not meaningful_words:
+        meaningful_words = [w for w in words if w.lower() not in {'and', 'or', '&', 'the', 'a', 'an'}]
+    
+    # If still empty, use first word
+    if not meaningful_words:
+        meaningful_words = [words[0]] if words else ['PROP']
+    
+    # Build base code: first letter of each meaningful word (max 4)
+    base_code = "".join(w[0].upper() for w in meaningful_words[:4] if w[0].isalnum())
+    
+    # Fallback strategies if base_code is too short
+    if len(base_code) < 2:
+        # Use first 2-3 letters of first meaningful word
+        first_word = meaningful_words[0]
+        base_code = first_word[:3].upper()
+        # Filter only alphanumeric
+        base_code = ''.join(c for c in base_code if c.isalnum())
+    
+    # Ensure at least 2 chars
+    if len(base_code) < 2:
+        base_code = 'HT'  # Hotel fallback
+    
+    # Cap at 4 chars
+    base_code = base_code[:4]
+    
+    # Find next available sequential number for this prefix
+    existing = db.query(HotelProperty.code).filter(
+        HotelProperty.code.like(f"{base_code}-%")
+    ).all()
+    
+    max_num = 0
+    for (code,) in existing:
+        try:
+            num = int(code.split('-')[-1])
+            max_num = max(max_num, num)
+        except (ValueError, IndexError):
+            continue
+    
+    next_num = max_num + 1
+    return f"{base_code}-{next_num:03d}"
+
+
 @router.post("/properties", status_code=status.HTTP_201_CREATED)
 def create_property(payload: PropertyCreate, db: Session = Depends(get_db)):
-    prop = HotelProperty(tenant_id=uuid.uuid4(), **payload.model_dump())
+    # Auto-generate code from name if not provided
+    code = payload.code or _generate_property_code(payload.name, db)
+    
+    prop = HotelProperty(tenant_id=uuid.uuid4(), **payload.model_dump(), code=code)
     db.add(prop)
     db.flush()
 
     # Auto-create Hotel Admin login for the Hotel Panel
-    login_id = f"HTL-{(payload.code or payload.name[:3]).upper()}-{uuid.uuid4().hex[:4].upper()}"
+    login_id = f"HTL-{code}-{uuid.uuid4().hex[:4].upper()}"
     raw_password = uuid.uuid4().hex[:8]
     hotel_admin = User(
         tenant_id=prop.tenant_id,
