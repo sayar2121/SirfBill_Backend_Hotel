@@ -15,6 +15,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
+from utils.timezone import get_current_time
 from models.database import get_db
 from models.user import User
 from models.hotel_property import (
