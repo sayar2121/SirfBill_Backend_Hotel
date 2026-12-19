@@ -711,10 +711,11 @@ async def upload_building_licenses(
         raise HTTPException(status_code=404, detail="Building not found")
     
     # Verify access
-    if current_user.role not in ["hotel_admin", "building_manager"]:
+    allowed_floor_roles = ["hotel_admin", "building_manager", "front_desk", "reception", "FRONT_DESK", "RECEPTION", "housekeeping", "maintenance"]
+    if current_user.role not in allowed_floor_roles:
         raise HTTPException(status_code=403, detail="Not authorized")
     
-    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+    if current_user.role != "hotel_admin" and current_user.outlet_id != building_id:
         raise HTTPException(status_code=403, detail="Not authorized for this building")
     
     updates = {}
@@ -856,10 +857,11 @@ async def update_building(
         raise HTTPException(status_code=404, detail="Building not found")
 
     # Verify access
-    if current_user.role not in ["hotel_admin", "building_manager"]:
+    allowed_floor_roles = ["hotel_admin", "building_manager", "front_desk", "reception", "FRONT_DESK", "RECEPTION", "housekeeping", "maintenance"]
+    if current_user.role not in allowed_floor_roles:
         raise HTTPException(status_code=403, detail="Not authorized")
     
-    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+    if current_user.role != "hotel_admin" and current_user.outlet_id != building_id:
         raise HTTPException(status_code=403, detail="Not authorized for this building")
 
     # Collect updates from form fields
@@ -1041,10 +1043,11 @@ def list_building_department_users(
         raise HTTPException(status_code=404, detail="Building not found")
 
     # Verify access
-    if current_user.role not in ["hotel_admin", "building_manager"]:
+    allowed_floor_roles = ["hotel_admin", "building_manager", "front_desk", "reception", "FRONT_DESK", "RECEPTION", "housekeeping", "maintenance"]
+    if current_user.role not in allowed_floor_roles:
         raise HTTPException(status_code=403, detail="Not authorized")
     
-    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+    if current_user.role != "hotel_admin" and current_user.outlet_id != building_id:
         raise HTTPException(status_code=403, detail="Not authorized for this building")
 
     dept_users = db.query(User).filter(User.outlet_id == building_id).all()
@@ -1102,10 +1105,11 @@ def get_building_department_user(
         raise HTTPException(status_code=404, detail="Building not found")
 
     # Verify access
-    if current_user.role not in ["hotel_admin", "building_manager"]:
+    allowed_floor_roles = ["hotel_admin", "building_manager", "front_desk", "reception", "FRONT_DESK", "RECEPTION", "housekeeping", "maintenance"]
+    if current_user.role not in allowed_floor_roles:
         raise HTTPException(status_code=403, detail="Not authorized")
     
-    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+    if current_user.role != "hotel_admin" and current_user.outlet_id != building_id:
         raise HTTPException(status_code=403, detail="Not authorized for this building")
 
     dept_user = db.query(User).filter(
@@ -1153,10 +1157,11 @@ def update_building_department_user(
         raise HTTPException(status_code=404, detail="Building not found")
 
     # Verify access
-    if current_user.role not in ["hotel_admin", "building_manager"]:
+    allowed_floor_roles = ["hotel_admin", "building_manager", "front_desk", "reception", "FRONT_DESK", "RECEPTION", "housekeeping", "maintenance"]
+    if current_user.role not in allowed_floor_roles:
         raise HTTPException(status_code=403, detail="Not authorized")
     
-    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+    if current_user.role != "hotel_admin" and current_user.outlet_id != building_id:
         raise HTTPException(status_code=403, detail="Not authorized for this building")
 
     dept_user = db.query(User).filter(
@@ -1209,10 +1214,11 @@ def reset_department_user_password(
         raise HTTPException(status_code=404, detail="Building not found")
 
     # Verify access
-    if current_user.role not in ["hotel_admin", "building_manager"]:
+    allowed_floor_roles = ["hotel_admin", "building_manager", "front_desk", "reception", "FRONT_DESK", "RECEPTION", "housekeeping", "maintenance"]
+    if current_user.role not in allowed_floor_roles:
         raise HTTPException(status_code=403, detail="Not authorized")
     
-    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+    if current_user.role != "hotel_admin" and current_user.outlet_id != building_id:
         raise HTTPException(status_code=403, detail="Not authorized for this building")
 
     dept_user = db.query(User).filter(
@@ -1651,10 +1657,11 @@ def get_building_floors_with_rooms(
         raise HTTPException(status_code=404, detail="Building not found")
     
     # Verify access
-    if current_user.role not in ["hotel_admin", "building_manager"]:
+    allowed_floor_roles = ["hotel_admin", "building_manager", "front_desk", "reception", "FRONT_DESK", "RECEPTION", "housekeeping", "maintenance"]
+    if current_user.role not in allowed_floor_roles:
         raise HTTPException(status_code=403, detail="Not authorized")
     
-    if current_user.role == "building_manager" and current_user.outlet_id != building_id:
+    if current_user.role != "hotel_admin" and current_user.outlet_id != building_id:
         raise HTTPException(status_code=403, detail="Not authorized for this building")
     
     floors = db.query(HotelFloor).filter(
