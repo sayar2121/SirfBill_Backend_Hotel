@@ -186,8 +186,25 @@ class GuestCreate(BaseModel):
     address: Optional[str] = None
     country: str = "India"
     category: str = "Regular"
+    dob: Optional[date] = None
+    gender: Optional[str] = None
+    notes: Optional[str] = None
     preferences: Dict[str, Any] = Field(default_factory=dict)
     id_documents: List[GuestIDCreate] = Field(default_factory=list)
+
+
+class GuestUpdate(BaseModel):
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    address: Optional[str] = None
+    country: Optional[str] = None
+    category: Optional[str] = None
+    dob: Optional[date] = None
+    gender: Optional[str] = None
+    notes: Optional[str] = None
+    preferences: Optional[Dict[str, Any]] = None
+    loyalty_points: Optional[int] = Field(default=None, ge=0)
 
 
 class ReservationRoomInput(BaseModel):

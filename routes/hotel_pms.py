@@ -47,6 +47,7 @@ from schemas.hotel import (
     RoomResponse,
     RoomStatusUpdate,
     GuestCreate,
+    GuestUpdate,
     GuestIDCreate,
     ReservationCreate,
     CheckInRequest,
@@ -80,8 +81,46 @@ def _decrypt_sensitive(value: str) -> str:
         return value
 
 
-def _get_guest_with_decrypted_docs(guest: HotelGuest) -> dict:
-    """Return guest data with decrypted document info for display"""
+def _guest_crm_metrics_map(db: Session, guest_ids: list) -> dict:
+    """Batch-compute total_stays, total_spent, and last_stay_date for a list of guest IDs."""
+    if not guest_ids:
+        return {}
+    metrics = {gid: {"total_stays": 0, "total_spent": 0.0, "last_stay_date": None} for gid in guest_ids}
+
+    stay_rows = (
+        db.query(
+            HotelReservation.guest_id,
+            func.count(HotelReservation.id),
+            func.max(HotelReservation.check_in_date),
+        )
+        .filter(
+            HotelReservation.guest_id.in_(guest_ids),
+            HotelReservation.status.notin_(["Cancelled", "NoShow"]),
+        )
+        .group_by(HotelReservation.guest_id)
+        .all()
+    )
+    for gid, cnt, last_dt in stay_rows:
+        metrics[gid]["total_stays"] = int(cnt or 0)
+        metrics[gid]["last_stay_date"] = str(last_dt) if last_dt else None
+
+    spent_rows = (
+        db.query(
+            HotelFolio.guest_id,
+            func.coalesce(func.sum(HotelFolio.total_payments), 0),
+        )
+        .filter(HotelFolio.guest_id.in_(guest_ids))
+        .group_by(HotelFolio.guest_id)
+        .all()
+    )
+    for gid, paid in spent_rows:
+        metrics[gid]["total_spent"] = float(paid or 0)
+
+    return metrics
+
+
+def _get_guest_with_decrypted_docs(guest: HotelGuest, metrics: Optional[dict] = None, reservations: Optional[list] = None) -> dict:
+    """Return guest data with decrypted document info and CRM metrics for display"""
     docs = []
     for doc in (guest.id_documents or []):
         docs.append({
@@ -93,8 +132,11 @@ def _get_guest_with_decrypted_docs(guest: HotelGuest) -> dict:
             "verified_by": doc.get("verified_by"),
             "verified_at": doc.get("verified_at"),
         })
-    
-    return {
+
+    m = metrics or {"total_stays": 0, "total_spent": float(guest.total_spending or 0), "last_stay_date": None}
+    total_spent = m["total_spent"] if m["total_spent"] > 0 else float(guest.total_spending or 0)
+
+    result = {
         "id": guest.id,
         "tenant_id": guest.tenant_id,
         "property_id": guest.property_id,
@@ -105,15 +147,23 @@ def _get_guest_with_decrypted_docs(guest: HotelGuest) -> dict:
         "address": guest.address,
         "country": guest.country,
         "category": guest.category,
-        "preferences": guest.preferences,
+        "preferences": guest.preferences or {},
         "id_documents": docs,
-        "loyalty_points": guest.loyalty_points,
-        "total_spending": guest.total_spending,
-        "outstanding_balance": guest.outstanding_balance,
-        "dob": guest.dob,
-        "anniversary": guest.anniversary,
+        "loyalty_points": guest.loyalty_points or 0,
+        "total_spending": total_spent,
+        "total_spent": total_spent,
+        "total_stays": m["total_stays"],
+        "last_stay_date": m["last_stay_date"],
+        "outstanding_balance": float(guest.outstanding_balance or 0),
+        "dob": str(guest.dob) if guest.dob else None,
+        "anniversary": str(guest.anniversary) if guest.anniversary else None,
+        "gender": guest.gender,
+        "notes": guest.notes,
         "created_at": guest.created_at,
     }
+    if reservations is not None:
+        result["reservations"] = reservations
+    return result
 
 
 def _generate_property_code(name: str, db: Session) -> str:
@@ -2207,6 +2257,9 @@ async def create_guest_with_documents(
     address: Optional[str] = Form(None),
     country: str = Form("India"),
     category: str = Form("Regular"),
+    dob: Optional[date] = Form(None),
+    gender: Optional[str] = Form(None),
+    notes: Optional[str] = Form(None),
     preferences: Optional[str] = Form(None),  # JSON string
     documents: Optional[list[UploadFile]] = File(None, description="Guest document files"),
     documents_meta: Optional[str] = Form(None, description="JSON array of {id_type, id_number?, custom_details?, cform_data?}"),
@@ -2264,6 +2317,9 @@ async def create_guest_with_documents(
         address=address,
         country=country,
         category=category,
+        dob=dob,
+        gender=gender,
+        notes=notes,
         preferences=prefs,
     )
     
@@ -2314,46 +2370,210 @@ async def create_guest_with_documents(
     return _get_guest_with_decrypted_docs(guest)
 
 
+@router.get("/guests/stats")
+def get_guest_crm_stats(
+    property_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get Guest CRM KPI counts for a property."""
+    base_q = db.query(HotelGuest).filter(
+        HotelGuest.property_id == property_id,
+        HotelGuest.tenant_id == current_user.tenant_id,
+    )
+    total_guests = base_q.count()
+    vip_count = base_q.filter(func.lower(HotelGuest.category) == "vip").count()
+    loyal_count = base_q.filter(func.lower(HotelGuest.category) == "loyal").count()
+    corporate_count = base_q.filter(func.lower(HotelGuest.category) == "corporate").count()
+
+    now = datetime.utcnow()
+    month_start = datetime(now.year, now.month, 1)
+    new_this_month = base_q.filter(HotelGuest.created_at >= month_start).count()
+
+    repeat_guest_count = (
+        db.query(HotelReservation.guest_id)
+        .filter(
+            HotelReservation.property_id == property_id,
+            HotelReservation.status.notin_(["Cancelled", "NoShow"]),
+        )
+        .group_by(HotelReservation.guest_id)
+        .having(func.count(HotelReservation.id) >= 2)
+        .count()
+    )
+    repeat_guests_percentage = round((repeat_guest_count / total_guests) * 100, 1) if total_guests > 0 else 0.0
+
+    return {
+        "total_guests": total_guests,
+        "vip_count": vip_count,
+        "loyal_count": loyal_count,
+        "corporate_count": corporate_count,
+        "repeat_guests_percentage": repeat_guests_percentage,
+        "new_this_month": new_this_month,
+    }
+
+
 @router.get("/guests")
 def list_guests(
     property_id: UUID,
     building_id: Optional[UUID] = None,
     q: Optional[str] = None,
+    category: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
+    from sqlalchemy import or_
+
     query = db.query(HotelGuest).filter(HotelGuest.property_id == property_id)
-    
-    # Filter by building_id if provided
+
     if building_id:
-        # Join through reservations -> rooms -> building
-        query = query.join(HotelReservation, HotelGuest.id == HotelReservation.guest_id) \
-                     .join(HotelReservationRoom, HotelReservation.id == HotelReservationRoom.reservation_id) \
-                     .join(HotelRoom, HotelReservationRoom.room_id == HotelRoom.id) \
-                     .filter(HotelRoom.building_id == building_id)
-        # Use distinct to avoid duplicates if guest has multiple reservations in the building
-        query = query.distinct()
-    
-    if q:
-        query = query.filter(HotelGuest.full_name.ilike(f"%{q}%") | HotelGuest.phone.ilike(f"%{q}%"))
-    return query.order_by(HotelGuest.created_at.desc()).limit(50).all()
+        query = (
+            query.join(HotelReservation, HotelGuest.id == HotelReservation.guest_id)
+            .join(HotelReservationRoom, HotelReservation.id == HotelReservationRoom.reservation_id)
+            .join(HotelRoom, HotelReservationRoom.room_id == HotelRoom.id)
+            .filter(HotelRoom.building_id == building_id)
+            .distinct()
+        )
+
+    if category and category.strip():
+        query = query.filter(func.lower(HotelGuest.category) == category.strip().lower())
+
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+        query = query.filter(
+            or_(
+                HotelGuest.full_name.ilike(term),
+                HotelGuest.phone.ilike(term),
+                HotelGuest.email.ilike(term),
+                HotelGuest.guest_code.ilike(term),
+            )
+        )
+
+    guests = query.order_by(HotelGuest.created_at.desc()).offset(offset).limit(limit).all()
+    metrics_map = _guest_crm_metrics_map(db, [g.id for g in guests])
+
+    return [
+        {
+            "id": g.id,
+            "guest_code": g.guest_code,
+            "full_name": g.full_name,
+            "phone": g.phone,
+            "email": g.email,
+            "address": g.address,
+            "country": g.country,
+            "category": g.category,
+            "dob": str(g.dob) if g.dob else None,
+            "gender": g.gender,
+            "notes": g.notes,
+            "loyalty_points": g.loyalty_points or 0,
+            "total_stays": metrics_map[g.id]["total_stays"],
+            "total_spent": metrics_map[g.id]["total_spent"] if metrics_map[g.id]["total_spent"] > 0 else float(g.total_spending or 0),
+            "last_stay_date": metrics_map[g.id]["last_stay_date"],
+            "preferences": g.preferences or {},
+            "created_at": g.created_at,
+        }
+        for g in guests
+    ]
 
 
 @router.get("/guests/{guest_id}")
 def get_guest(
     guest_id: UUID,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
-    """Get a single guest with decrypted documents"""
+    """Get a single guest full CRM profile with decrypted documents and recent reservations"""
     guest = db.query(HotelGuest).filter(
         HotelGuest.id == guest_id,
-        HotelGuest.tenant_id == current_user.tenant_id
+        HotelGuest.tenant_id == current_user.tenant_id,
     ).first()
     if not guest:
         raise HTTPException(status_code=404, detail="Guest not found")
-    
-    return _get_guest_with_decrypted_docs(guest)
+
+    metrics = _guest_crm_metrics_map(db, [guest.id]).get(guest.id)
+    recent_res = (
+        db.query(HotelReservation)
+        .filter(HotelReservation.guest_id == guest.id)
+        .order_by(HotelReservation.check_in_date.desc())
+        .limit(20)
+        .all()
+    )
+    reservations_data = [
+        {
+            "id": str(r.id),
+            "booking_code": r.booking_code,
+            "source": r.source,
+            "status": r.status,
+            "check_in_date": str(r.check_in_date),
+            "check_out_date": str(r.check_out_date),
+            "nights": r.nights,
+            "total_estimated_charges": float(r.total_estimated_charges or 0),
+            "payment_status": r.payment_status,
+        }
+        for r in recent_res
+    ]
+    return _get_guest_with_decrypted_docs(guest, metrics=metrics, reservations=reservations_data)
+
+
+@router.patch("/guests/{guest_id}")
+def update_guest(
+    guest_id: UUID,
+    payload: GuestUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update a guest's CRM profile fields."""
+    guest = db.query(HotelGuest).filter(
+        HotelGuest.id == guest_id,
+        HotelGuest.tenant_id == current_user.tenant_id,
+    ).first()
+    if not guest:
+        raise HTTPException(status_code=404, detail="Guest not found")
+
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(guest, k, v)
+
+    db.commit()
+    db.refresh(guest)
+    metrics = _guest_crm_metrics_map(db, [guest.id]).get(guest.id)
+    return _get_guest_with_decrypted_docs(guest, metrics=metrics)
+
+
+@router.delete("/guests/{guest_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_guest(
+    guest_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Safely delete a guest (blocks with 400 if guest has active or linked reservations)."""
+    guest = db.query(HotelGuest).filter(
+        HotelGuest.id == guest_id,
+        HotelGuest.tenant_id == current_user.tenant_id,
+    ).first()
+    if not guest:
+        raise HTTPException(status_code=404, detail="Guest not found")
+
+    active_count = db.query(HotelReservation).filter(
+        HotelReservation.guest_id == guest.id,
+        HotelReservation.status.in_(["CheckedIn", "Confirmed", "Tentative"]),
+    ).count()
+    if active_count > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot delete guest with {active_count} active/upcoming reservation(s).",
+        )
+
+    any_res_count = db.query(HotelReservation).filter(HotelReservation.guest_id == guest.id).count()
+    if any_res_count > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot delete guest with {any_res_count} historical reservation(s) linked to folios.",
+        )
+
+    db.delete(guest)
+    db.commit()
+    return None
 
 
 @router.post("/reservations", status_code=status.HTTP_201_CREATED)
