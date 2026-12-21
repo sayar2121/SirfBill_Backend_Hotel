@@ -429,6 +429,34 @@ class WalkInReservationCreate(ReservationCreate):
     source: str = "WalkIn"
 
 
+class FrontDeskBookingCreate(ReservationCreate):
+    """Front-desk reservation with payment mode and optional immediate check-in"""
+    payment_mode: str = "Cash"
+    check_in_now: bool = False
+
+
+class FrontDeskPaymentRequest(BaseModel):
+    """Collect advance or due payment on an existing reservation/folio"""
+    amount: Decimal = Field(..., gt=Decimal("0.00"))
+    mode: str = "Cash"
+    reference_no: Optional[str] = None
+
+
+class ReservationUpdate(BaseModel):
+    """Update reservation details (dates, guests, room, rate, status, notes)"""
+    check_in_date: Optional[date] = None
+    check_out_date: Optional[date] = None
+    adults: Optional[int] = Field(default=None, ge=1)
+    children: Optional[int] = Field(default=None, ge=0)
+    status: Optional[str] = None
+    special_requests: Optional[str] = None
+    internal_notes: Optional[str] = None
+    room_id: Optional[UUID] = None
+    nightly_rate: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    discount_amount: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    is_complimentary: Optional[bool] = None
+
+
 # ============================================================
 # Response Schemas
 # ============================================================

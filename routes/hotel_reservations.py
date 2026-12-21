@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 from dependencies import get_current_user
 from models.database import get_db
 from models.user import User
-from models.hotel_property import HotelProperty
+from models.hotel_property import HotelProperty, HotelRoom, HotelRoomCategory
+from utils.hotel_receipt_pdf import generate_reservation_receipt_pdf
 from models.hotel_guest import HotelGuest
 from models.hotel_reservation import (
     HotelReservation,
@@ -59,6 +60,9 @@ from schemas.hotel import (
     WalkInReservationCreate,
     # Base
     ReservationRoomInput,
+    ReservationUpdate,
+    FrontDeskBookingCreate,
+    FrontDeskPaymentRequest,
 )
 
 router = APIRouter(prefix="/api/hotel/reservations", tags=["Hotel Reservations"])
@@ -694,6 +698,253 @@ def list_reservations(
     }
 
 
+@router.get("/available-rooms")
+def list_available_rooms(
+    property_id: UUID,
+    check_in_date: date = Query(...),
+    check_out_date: date = Query(...),
+    building_id: Optional[UUID] = None,
+    category_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List active rooms available for the given date range (excluding overlapping bookings & maintenance)."""
+    if check_out_date <= check_in_date:
+        raise HTTPException(status_code=400, detail="check_out_date must be after check_in_date")
+
+    overlapping_room_ids_q = (
+        db.query(HotelReservationRoom.room_id)
+        .join(HotelReservation, HotelReservation.id == HotelReservationRoom.reservation_id)
+        .filter(
+            HotelReservation.property_id == property_id,
+            HotelReservation.status.in_(["Confirmed", "Tentative", "CheckedIn"]),
+            HotelReservationRoom.room_id.isnot(None),
+            HotelReservation.check_in_date < check_out_date,
+            HotelReservation.check_out_date > check_in_date,
+        )
+    )
+    occupied_ids = {row[0] for row in overlapping_room_ids_q.all()}
+
+    rooms_q = (
+        db.query(HotelRoom, HotelRoomCategory)
+        .join(HotelRoomCategory, HotelRoom.category_id == HotelRoomCategory.id)
+        .filter(
+            HotelRoom.property_id == property_id,
+            HotelRoom.is_active == True,
+            HotelRoom.status.notin_(["Maintenance", "OutOfOrder"]),
+        )
+    )
+    if building_id:
+        rooms_q = rooms_q.filter(HotelRoom.building_id == building_id)
+    if category_id:
+        rooms_q = rooms_q.filter(HotelRoom.category_id == category_id)
+    if occupied_ids:
+        rooms_q = rooms_q.filter(~HotelRoom.id.in_(occupied_ids))
+
+    rows = rooms_q.order_by(HotelRoom.floor_number, HotelRoom.room_number).all()
+    return [
+        {
+            "id": room.id,
+            "room_number": room.room_number,
+            "floor_id": room.floor_id,
+            "floor_number": room.floor_number,
+            "building_id": room.building_id,
+            "category_id": room.category_id,
+            "category_name": cat.name,
+            "base_price": float(cat.base_price),
+            "bed_config": room.bed_config,
+            "status": room.status,
+            "amenities": room.amenities or [],
+            "photos": room.photos or [],
+        }
+        for room, cat in rows
+    ]
+
+
+def _build_receipt_bundle(db: Session, res: HotelReservation) -> dict:
+    """Build receipt summary dict and generate PDF receipt URL."""
+    prop = db.query(HotelProperty).filter(HotelProperty.id == res.property_id).first()
+    guest = db.query(HotelGuest).filter(HotelGuest.id == res.guest_id).first()
+    folio = res.folio
+    payments = (
+        db.query(HotelPayment)
+        .filter(HotelPayment.folio_id == folio.id)
+        .order_by(HotelPayment.paid_at.asc())
+        .all()
+        if folio else []
+    )
+    room_lines = []
+    for rr in res.rooms:
+        room_obj = db.query(HotelRoom).filter(HotelRoom.id == rr.room_id).first() if rr.room_id else None
+        cat_obj = db.query(HotelRoomCategory).filter(HotelRoomCategory.id == rr.room_category_id).first()
+        room_lines.append({
+            "room_number": room_obj.room_number if room_obj else "Unassigned",
+            "category_name": cat_obj.name if cat_obj else "Room",
+            "nightly_rate": float(rr.nightly_rate),
+            "discount_amount": float(rr.discount_amount or 0),
+            "is_complimentary": bool(rr.is_complimentary),
+        })
+
+    receipt_url = generate_reservation_receipt_pdf(prop, guest, res, folio, room_lines, payments)
+    return {
+        "receipt_url": receipt_url,
+        "receipt": {
+            "booking_code": res.booking_code,
+            "folio_number": folio.folio_number if folio else None,
+            "guest_name": guest.full_name if guest else None,
+            "guest_phone": guest.phone if guest else None,
+            "check_in_date": str(res.check_in_date),
+            "check_out_date": str(res.check_out_date),
+            "nights": res.nights,
+            "rooms": room_lines,
+            "total_charges": float(folio.total_charges) if folio else 0.0,
+            "total_taxes": float(folio.total_taxes) if folio else 0.0,
+            "total_payments": float(folio.total_payments) if folio else 0.0,
+            "balance_due": float(folio.balance_due) if folio else 0.0,
+            "payment_status": res.payment_status,
+            "payments": [
+                {
+                    "id": str(p.id),
+                    "amount": float(p.amount),
+                    "mode": p.mode,
+                    "reference_no": p.reference_no,
+                    "paid_at": p.paid_at.isoformat() if p.paid_at else None,
+                }
+                for p in payments
+            ],
+        },
+    }
+
+
+@router.post("/front-desk-booking", status_code=status.HTTP_201_CREATED)
+def create_front_desk_booking(
+    payload: FrontDeskBookingCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """One-step front-desk reservation + advance payment + optional check-in + PDF receipt."""
+    _validate_guest_and_property(db, payload.property_id, payload.guest_id, current_user)
+
+    # Validate selected rooms are free for the date range
+    selected_room_ids = [r.room_id for r in payload.rooms if r.room_id is not None]
+    if selected_room_ids:
+        rooms_db = db.query(HotelRoom).filter(HotelRoom.id.in_(selected_room_ids)).with_for_update().all()
+        if len(rooms_db) != len(set(selected_room_ids)):
+            raise HTTPException(status_code=404, detail="One or more selected rooms not found")
+        if payload.check_in_now:
+            for rm in rooms_db:
+                if rm.status not in ("Available", "Reserved", "Clean", "Inspected"):
+                    raise HTTPException(status_code=409, detail=f"Room {rm.room_number} is not available for check-in")
+        overlap = (
+            db.query(HotelReservationRoom)
+            .join(HotelReservation, HotelReservation.id == HotelReservationRoom.reservation_id)
+            .filter(
+                HotelReservationRoom.room_id.in_(selected_room_ids),
+                HotelReservation.status.in_(["Confirmed", "Tentative", "CheckedIn"]),
+                HotelReservation.check_in_date < payload.check_out_date,
+                HotelReservation.check_out_date > payload.check_in_date,
+            )
+            .first()
+        )
+        if overlap:
+            raise HTTPException(status_code=409, detail="Selected room is already booked for those dates")
+
+    nights = _calculate_nights(payload.check_in_date, payload.check_out_date)
+    total_room_charge = Decimal("0.00")
+    for r in payload.rooms:
+        if not r.is_complimentary:
+            total_room_charge += max((r.nightly_rate - r.discount_amount), Decimal("0.00")) * nights
+
+    balance_due = total_room_charge - payload.advance_amount
+    payment_status = "Paid" if balance_due <= 0 else ("Partial" if payload.advance_amount > 0 else "Pending")
+    res_status = "CheckedIn" if payload.check_in_now else payload.status
+
+    res = HotelReservation(
+        property_id=payload.property_id,
+        guest_id=payload.guest_id,
+        booking_code=_generate_booking_code(payload.source),
+        source=payload.source,
+        status=res_status,
+        check_in_date=payload.check_in_date,
+        check_out_date=payload.check_out_date,
+        nights=nights,
+        adults=payload.adults,
+        children=payload.children,
+        special_requests=payload.special_requests,
+        internal_notes=payload.internal_notes,
+        advance_amount=payload.advance_amount,
+        total_estimated_charges=total_room_charge,
+        payment_status=payment_status,
+        confirmed_at=datetime.utcnow() if res_status in ("Confirmed", "CheckedIn") else None,
+    )
+    db.add(res)
+    db.flush()
+
+    for r in payload.rooms:
+        db.add(HotelReservationRoom(
+            reservation_id=res.id,
+            room_category_id=r.room_category_id,
+            room_id=r.room_id,
+            rate_plan_id=r.rate_plan_id,
+            nightly_rate=r.nightly_rate,
+            accompanying_guests=r.accompanying_guests,
+            is_complimentary=r.is_complimentary,
+            discount_amount=r.discount_amount,
+            discount_reason=r.discount_reason,
+        ))
+        if payload.check_in_now and r.room_id:
+            rm = db.query(HotelRoom).filter(HotelRoom.id == r.room_id).first()
+            if rm:
+                rm.status = "Occupied"
+
+    folio = HotelFolio(
+        property_id=payload.property_id,
+        reservation_id=res.id,
+        guest_id=payload.guest_id,
+        folio_number=f"FOL-{uuid.uuid4().hex[:8].upper()}",
+        status="Settled" if balance_due <= 0 else "Open",
+        total_charges=total_room_charge,
+        total_payments=payload.advance_amount,
+        balance_due=balance_due,
+    )
+    db.add(folio)
+    db.flush()
+
+    if total_room_charge > 0:
+        db.add(HotelFolioItem(
+            folio_id=folio.id,
+            source_module="Room",
+            reference_id=str(res.id),
+            description=f"Room charges for {nights} night(s)",
+            amount=total_room_charge,
+            posted_by=current_user.id,
+        ))
+
+    if payload.advance_amount > 0:
+        db.add(HotelPayment(
+            folio_id=folio.id,
+            amount=payload.advance_amount,
+            mode=payload.payment_mode,
+            cashier_id=current_user.id,
+        ))
+
+    db.commit()
+    db.refresh(res)
+    db.refresh(folio)
+    bundle = _build_receipt_bundle(db, res)
+
+    return {
+        "reservation": res,
+        "folio_id": folio.id,
+        "folio_number": folio.folio_number,
+        "total_charges": float(folio.total_charges),
+        "advance_paid": float(folio.total_payments),
+        "balance_due": float(folio.balance_due),
+        "payment_status": res.payment_status,
+        **bundle,
+    }
+
+
 @router.get("/{reservation_id}")
 def get_reservation(reservation_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Get reservation details with all related data"""
@@ -718,6 +969,180 @@ def get_reservation(reservation_id: UUID, db: Session = Depends(get_db), current
         "rooms": res.rooms,
         "folio": res.folio,
     }
+
+
+@router.patch("/{reservation_id}")
+def update_reservation(
+    reservation_id: UUID,
+    payload: ReservationUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update reservation details, dates, room assignment, or rates and recalculate folio."""
+    res = db.query(HotelReservation).filter(HotelReservation.id == reservation_id).first()
+    if not res:
+        raise HTTPException(status_code=404, detail="Reservation not found")
+    if res.status in ("CheckedOut", "Cancelled"):
+        raise HTTPException(status_code=400, detail=f"Cannot edit reservation in status {res.status}")
+
+    new_check_in = payload.check_in_date or res.check_in_date
+    new_check_out = payload.check_out_date or res.check_out_date
+    if new_check_out <= new_check_in:
+        raise HTTPException(status_code=400, detail="check_out_date must be after check_in_date")
+
+    if payload.room_id is not None and res.rooms:
+        room = db.query(HotelRoom).filter(HotelRoom.id == payload.room_id).first()
+        if not room:
+            raise HTTPException(status_code=404, detail="Selected room not found")
+        overlap = (
+            db.query(HotelReservationRoom)
+            .join(HotelReservation, HotelReservation.id == HotelReservationRoom.reservation_id)
+            .filter(
+                HotelReservation.id != res.id,
+                HotelReservationRoom.room_id == payload.room_id,
+                HotelReservation.status.in_(["Confirmed", "Tentative", "CheckedIn"]),
+                HotelReservation.check_in_date < new_check_out,
+                HotelReservation.check_out_date > new_check_in,
+            )
+            .first()
+        )
+        if overlap:
+            raise HTTPException(status_code=409, detail="Selected room is already booked for those dates")
+        res.rooms[0].room_id = payload.room_id
+
+    if res.rooms:
+        if payload.nightly_rate is not None:
+            res.rooms[0].nightly_rate = payload.nightly_rate
+        if payload.discount_amount is not None:
+            res.rooms[0].discount_amount = payload.discount_amount
+        if payload.is_complimentary is not None:
+            res.rooms[0].is_complimentary = payload.is_complimentary
+
+    res.check_in_date = new_check_in
+    res.check_out_date = new_check_out
+    res.nights = _calculate_nights(new_check_in, new_check_out)
+
+    if payload.adults is not None:
+        res.adults = payload.adults
+    if payload.children is not None:
+        res.children = payload.children
+    if payload.status is not None:
+        res.status = payload.status
+    if payload.special_requests is not None:
+        res.special_requests = payload.special_requests
+    if payload.internal_notes is not None:
+        res.internal_notes = payload.internal_notes
+
+    total_room_charge = Decimal("0.00")
+    for rr in res.rooms:
+        if not rr.is_complimentary:
+            total_room_charge += max((rr.nightly_rate - (rr.discount_amount or Decimal("0.00"))), Decimal("0.00")) * res.nights
+    res.total_estimated_charges = total_room_charge
+
+    if res.folio:
+        res.folio.total_charges = total_room_charge
+        res.folio.balance_due = total_room_charge + (res.folio.total_taxes or Decimal("0.00")) - (res.folio.total_payments or Decimal("0.00"))
+        if res.folio.balance_due <= 0:
+            res.payment_status = "Paid"
+        elif (res.folio.total_payments or Decimal("0.00")) > 0:
+            res.payment_status = "Partial"
+        else:
+            res.payment_status = "Pending"
+
+    db.commit()
+    db.refresh(res)
+    return {
+        "reservation": res,
+        "folio_id": res.folio.id if res.folio else None,
+        "balance_due": float(res.folio.balance_due) if res.folio else 0.0,
+        "rooms": res.rooms,
+    }
+
+
+@router.delete("/{reservation_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_reservation(
+    reservation_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a reservation (only before check-in / after cancellation)."""
+    res = db.query(HotelReservation).filter(HotelReservation.id == reservation_id).first()
+    if not res:
+        raise HTTPException(status_code=404, detail="Reservation not found")
+    if res.status in ("CheckedIn", "CheckedOut"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot delete reservation in status {res.status}. Cancel or check out first.",
+        )
+
+    for rr in res.rooms:
+        if rr.room_id:
+            room = db.query(HotelRoom).filter(HotelRoom.id == rr.room_id).first()
+            if room and room.status == "Reserved":
+                room.status = "Available"
+
+    db.delete(res)
+    db.commit()
+    return None
+
+
+@router.post("/{reservation_id}/collect-payment")
+def collect_reservation_payment(
+    reservation_id: UUID,
+    payload: FrontDeskPaymentRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Collect advance or due payment on a reservation folio and regenerate receipt."""
+    res = db.query(HotelReservation).filter(HotelReservation.id == reservation_id).first()
+    if not res:
+        raise HTTPException(status_code=404, detail="Reservation not found")
+    if not res.folio:
+        raise HTTPException(status_code=404, detail="Folio not found for this reservation")
+
+    folio = res.folio
+    db.add(HotelPayment(
+        folio_id=folio.id,
+        amount=payload.amount,
+        mode=payload.mode,
+        reference_no=payload.reference_no,
+        cashier_id=current_user.id,
+    ))
+    folio.total_payments += payload.amount
+    folio.balance_due = folio.total_charges + folio.total_taxes - folio.total_payments
+    if folio.balance_due <= 0:
+        folio.status = "Settled"
+        res.payment_status = "Paid"
+    else:
+        res.payment_status = "Partial"
+
+    db.commit()
+    db.refresh(res)
+    db.refresh(folio)
+    bundle = _build_receipt_bundle(db, res)
+    return {
+        "status": "PaymentRecorded",
+        "folio_id": folio.id,
+        "folio_number": folio.folio_number,
+        "total_charges": float(folio.total_charges),
+        "total_payments": float(folio.total_payments),
+        "balance_due": float(folio.balance_due),
+        "payment_status": res.payment_status,
+        **bundle,
+    }
+
+
+@router.get("/{reservation_id}/receipt")
+def get_reservation_receipt(
+    reservation_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Generate and return receipt summary + PDF URL for a reservation."""
+    res = db.query(HotelReservation).filter(HotelReservation.id == reservation_id).first()
+    if not res:
+        raise HTTPException(status_code=404, detail="Reservation not found")
+    return _build_receipt_bundle(db, res)
 
 
 @router.patch("/{reservation_id}/cancel")

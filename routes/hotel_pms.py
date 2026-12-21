@@ -78,8 +78,9 @@ def _get_guest_with_decrypted_docs(guest: HotelGuest) -> dict:
     for doc in (guest.id_documents or []):
         docs.append({
             "id_type": doc.get("id_type"),
-            "id_number": _decrypt_sensitive(doc.get("id_number_encrypted", "")),
+            "id_number": _decrypt_sensitive(doc.get("id_number_encrypted", "")) if doc.get("id_number_encrypted") else "",
             "document_url": _decrypt_sensitive(doc.get("document_url_encrypted", "")) if doc.get("document_url_encrypted") else None,
+            "custom_details": doc.get("custom_details"),
             "cform_data": doc.get("cform_data", {}),
             "verified_by": doc.get("verified_by"),
             "verified_at": doc.get("verified_at"),
@@ -596,8 +597,9 @@ def _save_guest_document(file: UploadFile, property_id: UUID, guest_id: UUID) ->
 async def upload_guest_document(
     guest_id: UUID,
     file: UploadFile = File(..., description="Guest document file (PDF, JPG, PNG, TIFF, WebP)"),
-    id_type: str = Form(..., description="Type of ID document (e.g., Aadhaar, Passport, Driving License)"),
-    id_number: str = Form(..., description="ID number"),
+    id_type: str = Form(..., description="Type of ID document (e.g., Aadhaar, PAN, Passport, Driving License, Voter ID, Other)"),
+    id_number: str = Form("", description="ID number"),
+    custom_details: Optional[str] = Form(None, description="Custom details / notes for this document"),
     cform_data: Optional[str] = Form(None, description="Additional C-form data as JSON string"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -626,8 +628,9 @@ async def upload_guest_document(
     # Encrypt sensitive data
     doc_entry = {
         "id_type": id_type,
-        "id_number_encrypted": _encrypt_sensitive(id_number),
+        "id_number_encrypted": _encrypt_sensitive(id_number) if id_number else "",
         "document_url_encrypted": _encrypt_sensitive(file_path),
+        "custom_details": custom_details,
         "cform_data": cform_data_dict,
         "verified_by": str(current_user.id),
         "verified_at": datetime.utcnow().isoformat(),
@@ -645,12 +648,75 @@ async def upload_guest_document(
         "message": "Document uploaded successfully",
         "document": {
             "id_type": id_type,
+            "id_number": id_number,
             "document_url": file_path,
+            "custom_details": custom_details,
             "cform_data": cform_data_dict,
             "verified_by": str(current_user.id),
             "verified_at": doc_entry["verified_at"],
         }
     }
+
+
+@router.post("/guests/{guest_id}/documents/batch", status_code=status.HTTP_201_CREATED)
+async def upload_guest_documents_batch(
+    guest_id: UUID,
+    documents: list[UploadFile] = File(..., description="Multiple guest document files"),
+    documents_meta: Optional[str] = Form(None, description="JSON array of {id_type, id_number?, custom_details?, cform_data?}"),
+    id_types: Optional[list[str]] = Form(None),
+    id_numbers: Optional[list[str]] = Form(None),
+    custom_details: Optional[list[str]] = Form(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Upload multiple documents for an existing guest in one request."""
+    import json
+
+    guest = db.query(HotelGuest).filter(
+        HotelGuest.id == guest_id,
+        HotelGuest.tenant_id == current_user.tenant_id
+    ).first()
+    if not guest:
+        raise HTTPException(status_code=404, detail="Guest not found")
+
+    meta_list = []
+    if documents_meta:
+        try:
+            meta_list = json.loads(documents_meta)
+            if not isinstance(meta_list, list):
+                raise ValueError("documents_meta must be a JSON array")
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid documents_meta: {exc}")
+
+    docs = list(guest.id_documents or [])
+    id_types_list = id_types or []
+    id_numbers_list = id_numbers or []
+    custom_details_list = custom_details or []
+
+    for i, file in enumerate(documents):
+        if not file or not file.filename:
+            continue
+        meta = meta_list[i] if i < len(meta_list) and isinstance(meta_list[i], dict) else {}
+        doc_type = meta.get("id_type") or (id_types_list[i] if i < len(id_types_list) else "Other")
+        doc_num = meta.get("id_number") if meta.get("id_number") is not None else (id_numbers_list[i] if i < len(id_numbers_list) else "")
+        doc_custom = meta.get("custom_details") if meta.get("custom_details") is not None else (custom_details_list[i] if i < len(custom_details_list) else None)
+        doc_cform = meta.get("cform_data") if isinstance(meta.get("cform_data"), dict) else {}
+
+        file_path = _save_guest_document(file, guest.property_id, guest.id)
+        docs.append({
+            "id_type": doc_type,
+            "id_number_encrypted": _encrypt_sensitive(str(doc_num)) if doc_num else "",
+            "document_url_encrypted": _encrypt_sensitive(file_path),
+            "custom_details": doc_custom,
+            "cform_data": doc_cform,
+            "verified_by": str(current_user.id),
+            "verified_at": datetime.utcnow().isoformat(),
+        })
+
+    guest.id_documents = docs
+    db.commit()
+    db.refresh(guest)
+    return _get_guest_with_decrypted_docs(guest)
 
 
 @router.delete("/guests/{guest_id}/documents/{doc_index}", status_code=status.HTTP_200_OK)
@@ -2123,18 +2189,15 @@ async def create_guest_with_documents(
     category: str = Form("Regular"),
     preferences: Optional[str] = Form(None),  # JSON string
     documents: Optional[list[UploadFile]] = File(None, description="Guest document files"),
+    documents_meta: Optional[str] = Form(None, description="JSON array of {id_type, id_number?, custom_details?, cform_data?}"),
     id_types: Optional[str | list[str]] = Form(None, description="ID types for each document (comma-separated or multiple fields)"),
     id_numbers: Optional[str | list[str]] = Form(None, description="ID numbers for each document (comma-separated or multiple fields)"),
-    cform_datas: Optional[str | list[str]] = Form(None, description="C-form data as JSON strings for each document (comma-separated or multiple fields)"),
+    custom_details: Optional[str | list[str]] = Form(None, description="Custom details for each document (multiple fields or JSON array)"),
+    cform_datas: Optional[str | list[str]] = Form(None, description="C-form data as JSON strings for each document"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Create a guest and upload documents in a single multipart request.
-    
-    Supports both formats:
-    - Multiple form fields: id_types=AADHAR&id_types=Passport
-    - Comma-separated: id_types=AADHAR,Passport
-    """
+    """Create a guest and upload multiple documents in a single multipart request."""
     import json
     
     # Parse preferences if provided
@@ -2145,10 +2208,30 @@ async def create_guest_with_documents(
         except json.JSONDecodeError:
             raise HTTPException(status_code=400, detail="Invalid JSON in preferences")
     
+    meta_list = []
+    if documents_meta:
+        try:
+            meta_list = json.loads(documents_meta)
+            if not isinstance(meta_list, list):
+                raise ValueError("documents_meta must be a JSON array")
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid documents_meta: {exc}")
+
     # Parse comma-separated or list fields
     id_types_list = _parse_form_list(id_types)
     id_numbers_list = _parse_form_list(id_numbers)
-    cform_datas_list = _parse_form_list(cform_datas)
+    if isinstance(custom_details, str) and custom_details.strip().startswith("["):
+        try:
+            custom_details_list = json.loads(custom_details)
+        except json.JSONDecodeError:
+            custom_details_list = [custom_details]
+    elif isinstance(custom_details, list):
+        custom_details_list = custom_details
+    elif isinstance(custom_details, str):
+        custom_details_list = [custom_details]
+    else:
+        custom_details_list = []
+    cform_datas_list = cform_datas if isinstance(cform_datas, list) else ([cform_datas] if cform_datas else [])
     
     # Create guest
     guest = HotelGuest(
@@ -2174,19 +2257,19 @@ async def create_guest_with_documents(
             if not file or not file.filename:
                 continue
             
-            # Get corresponding metadata
-            id_type = id_types_list[i] if i < len(id_types_list) else "Unknown"
-            id_number = id_numbers_list[i] if i < len(id_numbers_list) else ""
-            cform_data_str = cform_datas_list[i] if i < len(cform_datas_list) else "{}"
+            meta = meta_list[i] if i < len(meta_list) and isinstance(meta_list[i], dict) else {}
+            id_type = meta.get("id_type") or (id_types_list[i] if i < len(id_types_list) else "Other")
+            id_number = meta.get("id_number") if meta.get("id_number") is not None else (id_numbers_list[i] if i < len(id_numbers_list) else "")
+            doc_custom = meta.get("custom_details") if meta.get("custom_details") is not None else (custom_details_list[i] if i < len(custom_details_list) else None)
             
-            if not id_number:
-                raise HTTPException(status_code=400, detail=f"id_number required for document {i+1}")
-            
-            # Parse cform_data
-            try:
-                cform_data = json.loads(cform_data_str)
-            except json.JSONDecodeError:
-                raise HTTPException(status_code=400, detail=f"Invalid JSON in cform_data for document {i+1}")
+            if isinstance(meta.get("cform_data"), dict):
+                cform_data = meta["cform_data"]
+            else:
+                cform_data_str = cform_datas_list[i] if i < len(cform_datas_list) else "{}"
+                try:
+                    cform_data = json.loads(cform_data_str)
+                except json.JSONDecodeError:
+                    raise HTTPException(status_code=400, detail=f"Invalid JSON in cform_data for document {i+1}")
             
             # Save file
             file_path = _save_guest_document(file, property_id, guest.id)
@@ -2194,8 +2277,9 @@ async def create_guest_with_documents(
             # Create encrypted document entry
             doc_entries.append({
                 "id_type": id_type,
-                "id_number_encrypted": _encrypt_sensitive(id_number),
+                "id_number_encrypted": _encrypt_sensitive(str(id_number)) if id_number else "",
                 "document_url_encrypted": _encrypt_sensitive(file_path),
+                "custom_details": doc_custom,
                 "cform_data": cform_data,
                 "verified_by": str(current_user.id),
                 "verified_at": datetime.utcnow().isoformat(),
@@ -2379,9 +2463,9 @@ def get_reservation_calendar(
     rooms_query = db.query(HotelRoom).filter(HotelRoom.property_id == property_id, HotelRoom.is_active == True)
     if building_id:
         rooms_query = rooms_query.filter(HotelRoom.building_id == building_id)
-    rooms = rooms_query.all()
-    
-    # Filter reservations by building if specified
+    rooms = rooms_query.order_by(HotelRoom.floor_number, HotelRoom.room_number).all()
+
+    # Filter reservations by building if specified (via subquery to avoid JOIN + DISTINCT issues)
     reservations_query = (
         db.query(HotelReservation)
         .filter(
@@ -2392,33 +2476,93 @@ def get_reservation_calendar(
         )
     )
     if building_id:
-        reservations_query = reservations_query.join(HotelReservationRoom, HotelReservation.id == HotelReservationRoom.reservation_id) \
-                                               .join(HotelRoom, HotelReservationRoom.room_id == HotelRoom.id) \
-                                               .filter(HotelRoom.building_id == building_id)
-        reservations_query = reservations_query.distinct()
-    
-    reservations = reservations_query.all()
-    # Convert rooms to dict with amenities and photos
+        building_res_ids = (
+            db.query(HotelReservationRoom.reservation_id)
+            .join(HotelRoom, HotelReservationRoom.room_id == HotelRoom.id)
+            .filter(HotelRoom.building_id == building_id)
+        )
+        reservations_query = reservations_query.filter(HotelReservation.id.in_(building_res_ids))
+
+    reservations = reservations_query.order_by(HotelReservation.check_in_date.asc()).all()
+
+    # Preload guests and rooms for clean serialization
+    guest_ids = {r.guest_id for r in reservations if r.guest_id}
+    guests_map = {
+        g.id: g for g in db.query(HotelGuest).filter(HotelGuest.id.in_(guest_ids)).all()
+    } if guest_ids else {}
+
+    res_ids = [r.id for r in reservations]
+    res_rooms_map = {}
+    assigned_room_ids = set()
+    if res_ids:
+        for rr in db.query(HotelReservationRoom).filter(HotelReservationRoom.reservation_id.in_(res_ids)).all():
+            res_rooms_map.setdefault(rr.reservation_id, []).append(rr)
+            if rr.room_id:
+                assigned_room_ids.add(rr.room_id)
+
+    assigned_rooms_map = {
+        rm.id: rm for rm in db.query(HotelRoom).filter(HotelRoom.id.in_(assigned_room_ids)).all()
+    } if assigned_room_ids else {}
+
     rooms_data = [
         {
-            "id": room.id,
-            "tenant_id": room.tenant_id,
-            "property_id": room.property_id,
-            "building_id": room.building_id,
-            "floor_id": room.floor_id,
+            "id": str(room.id),
+            "tenant_id": str(room.tenant_id),
+            "property_id": str(room.property_id) if room.property_id else None,
+            "building_id": str(room.building_id) if room.building_id else None,
+            "floor_id": str(room.floor_id) if room.floor_id else None,
             "floor_number": room.floor_number,
-            "category_id": room.category_id,
+            "category_id": str(room.category_id),
             "room_number": room.room_number,
             "bed_config": room.bed_config,
             "status": room.status,
             "is_active": room.is_active,
             "amenities": room.amenities or [],
             "photos": room.photos or [],
-            "created_at": room.created_at,
+            "created_at": room.created_at.isoformat() if room.created_at else None,
         }
         for room in rooms
     ]
-    return {"rooms": rooms_data, "reservations": reservations}
+
+    reservations_data = []
+    for res in reservations:
+        guest = guests_map.get(res.guest_id)
+        rr_list = res_rooms_map.get(res.id, [])
+        primary_rr = rr_list[0] if rr_list else None
+        primary_room = assigned_rooms_map.get(primary_rr.room_id) if (primary_rr and primary_rr.room_id) else None
+        reservations_data.append({
+            "id": str(res.id),
+            "property_id": str(res.property_id),
+            "guest_id": str(res.guest_id),
+            "guest_name": guest.full_name if guest else None,
+            "guest_phone": guest.phone if guest else None,
+            "booking_code": res.booking_code,
+            "source": res.source,
+            "status": res.status,
+            "room_id": str(primary_room.id) if primary_room else (str(primary_rr.room_id) if (primary_rr and primary_rr.room_id) else None),
+            "room_number": primary_room.room_number if primary_room else None,
+            "check_in_date": str(res.check_in_date),
+            "check_out_date": str(res.check_out_date),
+            "nights": res.nights,
+            "adults": res.adults,
+            "children": res.children,
+            "advance_amount": float(res.advance_amount or 0),
+            "total_estimated_charges": float(res.total_estimated_charges or 0),
+            "payment_status": res.payment_status,
+            "special_requests": res.special_requests,
+            "rooms": [
+                {
+                    "room_id": str(rr.room_id) if rr.room_id else None,
+                    "room_number": assigned_rooms_map[rr.room_id].room_number if (rr.room_id and rr.room_id in assigned_rooms_map) else None,
+                    "room_category_id": str(rr.room_category_id),
+                    "nightly_rate": float(rr.nightly_rate or 0),
+                }
+                for rr in rr_list
+            ],
+            "created_at": res.created_at.isoformat() if res.created_at else None,
+        })
+
+    return {"rooms": rooms_data, "reservations": reservations_data}
 
 
 @router.post("/reservations/{reservation_id}/check-in")

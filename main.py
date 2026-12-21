@@ -689,6 +689,17 @@ async def validation_exception_handler(request, exc: RequestValidationError):
     print(f"⚠️ [422 VALIDATION ERROR] {request.method} {request.url.path} | Errors: {exc.errors()}", flush=True)
     return JSONResponse(status_code=422, content={"detail": exc.errors()})
 
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request, exc: Exception):
+    import traceback
+    print(f"❌ [500 UNHANDLED ERROR] {request.method} {request.url.path}: {exc}", flush=True)
+    traceback.print_exc()
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Internal server error: {type(exc).__name__}: {exc}"},
+        headers={"Access-Control-Allow-Origin": "*"},
+    )
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5194", "http://192.168.0.222:5194", "https://sirfapi.vwings247.me", "*"],
