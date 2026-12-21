@@ -2254,6 +2254,16 @@ def get_guest(
 
 @router.post("/reservations", status_code=status.HTTP_201_CREATED)
 def create_reservation(payload: ReservationCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    prop = db.query(HotelProperty).filter(HotelProperty.id == payload.property_id).first()
+    if not prop:
+        raise HTTPException(status_code=404, detail="Property not found")
+    guest = db.query(HotelGuest).filter(
+        HotelGuest.id == payload.guest_id,
+        HotelGuest.property_id == payload.property_id,
+    ).first()
+    if not guest:
+        raise HTTPException(status_code=404, detail="Guest not found for this property")
+
     nights = max((payload.check_out_date - payload.check_in_date).days, 1)
     res = HotelReservation(
         property_id=payload.property_id,
@@ -2267,6 +2277,7 @@ def create_reservation(payload: ReservationCreate, db: Session = Depends(get_db)
         adults=payload.adults,
         children=payload.children,
         special_requests=payload.special_requests,
+        internal_notes=payload.internal_notes,
         advance_amount=payload.advance_amount,
         payment_status="Partial" if payload.advance_amount > 0 else "Pending",
     )
@@ -2282,9 +2293,13 @@ def create_reservation(payload: ReservationCreate, db: Session = Depends(get_db)
             rate_plan_id=r.rate_plan_id,
             nightly_rate=r.nightly_rate,
             accompanying_guests=r.accompanying_guests,
+            is_complimentary=r.is_complimentary,
+            discount_amount=r.discount_amount,
+            discount_reason=r.discount_reason,
         )
         db.add(rr)
-        total_room_charge += r.nightly_rate * nights
+        if not r.is_complimentary:
+            total_room_charge += max((r.nightly_rate - r.discount_amount), Decimal("0.00")) * nights
 
     folio = HotelFolio(
         property_id=payload.property_id,
@@ -2298,14 +2313,23 @@ def create_reservation(payload: ReservationCreate, db: Session = Depends(get_db)
     db.add(folio)
     db.flush()
 
-    db.add(HotelFolioItem(
-        folio_id=folio.id,
-        source_module="Room",
-        reference_id=str(res.id),
-        description=f"Room charges for {nights} night(s)",
-        amount=total_room_charge,
-        posted_by=current_user.id,
-    ))
+    if total_room_charge > 0:
+        db.add(HotelFolioItem(
+            folio_id=folio.id,
+            source_module="Room",
+            reference_id=str(res.id),
+            description=f"Room charges for {nights} night(s)",
+            amount=total_room_charge,
+            posted_by=current_user.id,
+        ))
+
+    if payload.advance_amount > 0:
+        db.add(HotelPayment(
+            folio_id=folio.id,
+            amount=payload.advance_amount,
+            mode="Advance",
+            cashier_id=current_user.id,
+        ))
 
     db.commit()
     db.refresh(res)

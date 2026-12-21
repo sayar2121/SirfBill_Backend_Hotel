@@ -111,20 +111,21 @@ def _create_reservation_and_folio(
     # Calculate total room charge
     total_room_charge = Decimal("0.00")
     for r in rooms:
+        item = ReservationRoomInput.model_validate(r) if isinstance(r, dict) else r
         rr = HotelReservationRoom(
             reservation_id=res.id,
-            room_category_id=r.room_category_id,
-            room_id=r.room_id,
-            rate_plan_id=r.rate_plan_id,
-            nightly_rate=r.nightly_rate,
-            accompanying_guests=r.accompanying_guests,
-            is_complimentary=r.is_complimentary,
-            discount_amount=r.discount_amount,
-            discount_reason=r.discount_reason,
+            room_category_id=item.room_category_id,
+            room_id=item.room_id,
+            rate_plan_id=item.rate_plan_id,
+            nightly_rate=item.nightly_rate,
+            accompanying_guests=item.accompanying_guests,
+            is_complimentary=item.is_complimentary,
+            discount_amount=item.discount_amount,
+            discount_reason=item.discount_reason,
         )
         db.add(rr)
-        if not r.is_complimentary:
-            total_room_charge += (r.nightly_rate - r.discount_amount) * nights
+        if not item.is_complimentary:
+            total_room_charge += max((item.nightly_rate - item.discount_amount), Decimal("0.00")) * nights
 
     # Create folio
     advance_amount = reservation_data.get("advance_amount", Decimal("0.00"))
@@ -500,7 +501,23 @@ def create_website_reservation(payload: WebsiteReservationCreate, db: Session = 
     _validate_guest_and_property(db, payload.property_id, payload.guest_id, current_user)
     
     reservation_data = payload.model_dump()
+    website_booking_id = reservation_data.pop("website_booking_id", None)
+    utm_source = reservation_data.pop("utm_source", None)
+    utm_medium = reservation_data.pop("utm_medium", None)
+    utm_campaign = reservation_data.pop("utm_campaign", None)
+    referrer_url = reservation_data.pop("referrer_url", None)
     rooms = reservation_data.pop("rooms")
+
+    web_meta = []
+    if website_booking_id:
+        web_meta.append(f"Web Booking ID: {website_booking_id}")
+    if utm_source or utm_medium or utm_campaign:
+        web_meta.append(f"UTM: {utm_source or '-'}/{utm_medium or '-'}/{utm_campaign or '-'}")
+    if referrer_url:
+        web_meta.append(f"Referrer: {referrer_url}")
+    if web_meta:
+        existing_notes = reservation_data.get("internal_notes") or ""
+        reservation_data["internal_notes"] = (existing_notes + "\n" + " | ".join(web_meta)).strip()
     
     res, folio = _create_reservation_and_folio(db, reservation_data, rooms, current_user)
     return {"reservation": res, "folio_id": folio.id, "folio_number": folio.folio_number}

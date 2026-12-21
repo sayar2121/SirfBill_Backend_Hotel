@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
 from uuid import UUID
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 
 
 class PropertyCreate(BaseModel):
@@ -208,12 +208,18 @@ class ReservationCreate(BaseModel):
     status: str = "Confirmed"
     check_in_date: date
     check_out_date: date
-    adults: int = 1
-    children: int = 0
+    adults: int = Field(default=1, ge=1)
+    children: int = Field(default=0, ge=0)
     special_requests: Optional[str] = None
     internal_notes: Optional[str] = None
-    advance_amount: Decimal = Decimal("0.00")
-    rooms: List[ReservationRoomInput]
+    advance_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    rooms: List[ReservationRoomInput] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def validate_dates(self):
+        if self.check_out_date <= self.check_in_date:
+            raise ValueError("check_out_date must be after check_in_date")
+        return self
 
 
 # ============================================================
@@ -336,15 +342,21 @@ class GroupBookingCreate(BaseModel):
     contact_person: Optional[str] = None
     phone: Optional[str] = None
     email: Optional[str] = None
-    total_rooms: int
+    total_rooms: int = Field(..., ge=1)
     check_in_date: date
     check_out_date: date
-    group_rate: Decimal
-    commission_percentage: Decimal = Decimal("0.00")
+    group_rate: Decimal = Field(..., ge=Decimal("0.00"))
+    commission_percentage: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=Decimal("100.00"))
     release_date: Optional[date] = None
     cutoff_date: Optional[date] = None
     special_requests: Optional[str] = None
     notes: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_dates(self):
+        if self.check_out_date <= self.check_in_date:
+            raise ValueError("check_out_date must be after check_in_date")
+        return self
 
 
 class GroupBookingUpdate(BaseModel):
