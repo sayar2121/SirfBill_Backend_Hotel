@@ -661,6 +661,7 @@ def create_repeat_guest_reservation(payload: RepeatGuestReservationCreate, db: S
 @router.get("/")
 def list_reservations(
     property_id: UUID,
+    q: Optional[str] = None,
     source: Optional[str] = None,
     status: Optional[str] = None,
     check_in_from: Optional[date] = None,
@@ -675,9 +676,28 @@ def list_reservations(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """List reservations with filters"""
+    """List reservations with filters and server-side q search"""
     query = db.query(HotelReservation).filter(HotelReservation.property_id == property_id)
-    
+
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+        matching_guest_ids = db.query(HotelGuest.id).filter(
+            HotelGuest.property_id == property_id,
+            or_(HotelGuest.full_name.ilike(term), HotelGuest.phone.ilike(term)),
+        )
+        matching_room_res_ids = (
+            db.query(HotelReservationRoom.reservation_id)
+            .join(HotelRoom, HotelReservationRoom.room_id == HotelRoom.id)
+            .filter(HotelRoom.property_id == property_id, HotelRoom.room_number.ilike(term))
+        )
+        query = query.filter(
+            or_(
+                HotelReservation.booking_code.ilike(term),
+                HotelReservation.guest_id.in_(matching_guest_ids),
+                HotelReservation.id.in_(matching_room_res_ids),
+            )
+        )
+
     if source:
         query = query.filter(HotelReservation.source == source)
     if status:
@@ -696,15 +716,67 @@ def list_reservations(
         query = query.filter(HotelReservation.ota_id == ota_id)
     if group_booking_id:
         query = query.filter(HotelReservation.group_booking_id == group_booking_id)
-    
+
     total = query.count()
     reservations = query.order_by(HotelReservation.created_at.desc()).offset(offset).limit(limit).all()
-    
+
+    guest_ids = {r.guest_id for r in reservations if r.guest_id}
+    guests_map = {
+        g.id: g for g in db.query(HotelGuest).filter(HotelGuest.id.in_(guest_ids)).all()
+    } if guest_ids else {}
+
+    res_ids = [r.id for r in reservations]
+    res_rooms_map = {}
+    assigned_room_ids = set()
+    if res_ids:
+        for rr in db.query(HotelReservationRoom).filter(HotelReservationRoom.reservation_id.in_(res_ids)).all():
+            res_rooms_map.setdefault(rr.reservation_id, []).append(rr)
+            if rr.room_id:
+                assigned_room_ids.add(rr.room_id)
+
+    assigned_rooms_map = {
+        rm.id: rm for rm in db.query(HotelRoom).filter(HotelRoom.id.in_(assigned_room_ids)).all()
+    } if assigned_room_ids else {}
+
+    items = []
+    for res in reservations:
+        guest = guests_map.get(res.guest_id)
+        rr_list = res_rooms_map.get(res.id, [])
+        primary_rr = rr_list[0] if rr_list else None
+        primary_room = assigned_rooms_map.get(primary_rr.room_id) if (primary_rr and primary_rr.room_id) else None
+        items.append({
+            "id": str(res.id),
+            "property_id": str(res.property_id),
+            "guest_id": str(res.guest_id),
+            "guest_name": guest.full_name if guest else None,
+            "guest_phone": guest.phone if guest else None,
+            "booking_code": res.booking_code,
+            "source": res.source,
+            "status": res.status,
+            "room_id": str(primary_room.id) if primary_room else (str(primary_rr.room_id) if (primary_rr and primary_rr.room_id) else None),
+            "room_number": primary_room.room_number if primary_room else None,
+            "check_in_date": str(res.check_in_date),
+            "check_out_date": str(res.check_out_date),
+            "nights": res.nights,
+            "adults": res.adults,
+            "children": res.children,
+            "advance_amount": float(res.advance_amount or 0),
+            "total_estimated_charges": float(res.total_estimated_charges or 0),
+            "payment_status": res.payment_status,
+            "special_requests": res.special_requests,
+            "internal_notes": res.internal_notes,
+            "corporate_id": str(res.corporate_id) if res.corporate_id else None,
+            "travel_agent_id": str(res.travel_agent_id) if res.travel_agent_id else None,
+            "ota_id": str(res.ota_id) if res.ota_id else None,
+            "group_booking_id": str(res.group_booking_id) if res.group_booking_id else None,
+            "created_at": res.created_at.isoformat() if res.created_at else None,
+        })
+
     return {
         "total": total,
         "offset": offset,
         "limit": limit,
-        "reservations": reservations,
+        "reservations": items,
     }
 
 
