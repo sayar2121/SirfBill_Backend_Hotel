@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
 from utils.timezone import get_current_time
+from utils.hotel_pricing_helper import calculate_effective_rate, record_pricing_history, resolve_room_pricing
 from models.database import get_db
 from models.user import User
 from models.hotel_property import (
@@ -24,6 +25,8 @@ from models.hotel_property import (
     HotelRoomCategory,
     HotelRoom,
     HotelFloor,
+    HotelPricingRule,
+    HotelPricingHistory,
 )
 from models.hotel_guest import HotelGuest
 from models.hotel_reservation import (
@@ -56,6 +59,11 @@ from schemas.hotel import (
     FloorResponse,
     AmenityCreate,
     AmenityUpdate,
+    RoomCategoryUpdate,
+    PricingRuleCreate,
+    PricingRuleUpdate,
+    PricingRuleResponse,
+    PricingHistoryResponse,
 )
 
 router = APIRouter(prefix="/api/hotel", tags=["Hotel PMS"])
@@ -1936,8 +1944,20 @@ async def update_room_category(
 
     if name is not None:
         category.name = name
-    if base_price is not None:
+    if base_price is not None and base_price != category.base_price:
+        prev_price = category.base_price
         category.base_price = base_price
+        record_pricing_history(
+            db,
+            tenant_id=category.tenant_id,
+            property_id=category.property_id,
+            room_category_id=category.id,
+            action="DEFAULT_PRICE_UPDATED",
+            previous_base_price=prev_price,
+            new_base_price=base_price,
+            notes=f"Default base_price updated for category '{category.name}'",
+            current_user=current_user,
+        )
     if max_adults is not None:
         category.max_adults = max_adults
     if max_children is not None:
@@ -2369,21 +2389,29 @@ def create_reservation(payload: ReservationCreate, db: Session = Depends(get_db)
     db.flush()
 
     total_room_charge = Decimal("0.00")
+    applied_rule_names = []
     for r in payload.rooms:
+        resolved = resolve_room_pricing(db, payload.property_id, r, payload.check_in_date, payload.check_out_date)
+        rate = resolved["nightly_rate"]
+        if resolved["pricing_rule_name"]:
+            applied_rule_names.append(resolved["pricing_rule_name"])
         rr = HotelReservationRoom(
             reservation_id=res.id,
             room_category_id=r.room_category_id,
             room_id=r.room_id,
             rate_plan_id=r.rate_plan_id,
-            nightly_rate=r.nightly_rate,
+            nightly_rate=rate,
             accompanying_guests=r.accompanying_guests,
             is_complimentary=r.is_complimentary,
             discount_amount=r.discount_amount,
             discount_reason=r.discount_reason,
+            pricing_rule_id=resolved["pricing_rule_id"],
+            pricing_rule_name=resolved["pricing_rule_name"],
+            pricing_adjustment_amount=resolved["pricing_adjustment_amount"],
         )
         db.add(rr)
         if not r.is_complimentary:
-            total_room_charge += max((r.nightly_rate - r.discount_amount), Decimal("0.00")) * nights
+            total_room_charge += max((rate - r.discount_amount), Decimal("0.00")) * nights
 
     folio = HotelFolio(
         property_id=payload.property_id,
@@ -2398,11 +2426,12 @@ def create_reservation(payload: ReservationCreate, db: Session = Depends(get_db)
     db.flush()
 
     if total_room_charge > 0:
+        rule_suffix = f" ({', '.join(dict.fromkeys(applied_rule_names))})" if applied_rule_names else ""
         db.add(HotelFolioItem(
             folio_id=folio.id,
             source_module="Room",
             reference_id=str(res.id),
-            description=f"Room charges for {nights} night(s)",
+            description=f"Room charges for {nights} night(s){rule_suffix}",
             amount=total_room_charge,
             posted_by=current_user.id,
         ))
@@ -3019,3 +3048,281 @@ def delete_amenity(
     db.delete(amenity)
     db.commit()
     return {"status": "Deleted", "id": str(amenity_id)}
+
+
+# ============================================================
+# Hotel Pricing Rules & Default Price History
+# ============================================================
+
+@router.patch("/room-categories/{category_id}/base-price", response_model=RoomCategoryResponse)
+def update_category_base_price(
+    category_id: UUID,
+    payload: RoomCategoryUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update a room category's default base_price (JSON) and log to pricing history."""
+    category = db.query(HotelRoomCategory).filter(
+        HotelRoomCategory.id == category_id,
+        HotelRoomCategory.tenant_id == current_user.tenant_id,
+    ).first()
+    if not category:
+        raise HTTPException(status_code=404, detail="Room category not found")
+
+    if payload.base_price is None:
+        raise HTTPException(status_code=400, detail="base_price is required")
+
+    prev_price = category.base_price
+    category.base_price = payload.base_price
+    if prev_price != payload.base_price:
+        record_pricing_history(
+            db,
+            tenant_id=category.tenant_id,
+            property_id=category.property_id,
+            room_category_id=category.id,
+            action="DEFAULT_PRICE_UPDATED",
+            previous_base_price=prev_price,
+            new_base_price=payload.base_price,
+            notes=payload.reason or f"Default base_price updated for '{category.name}'",
+            current_user=current_user,
+        )
+
+    db.commit()
+    db.refresh(category)
+    return category
+
+
+@router.get("/pricing-rules", response_model=List[PricingRuleResponse])
+def list_pricing_rules(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    room_category_id: Optional[UUID] = None,
+    is_active: Optional[bool] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List pricing rules scoped to property_id (and optional building/category/active filters)."""
+    q = db.query(HotelPricingRule).filter(
+        HotelPricingRule.property_id == property_id,
+        HotelPricingRule.tenant_id == current_user.tenant_id,
+    )
+    if building_id is not None:
+        q = q.filter(HotelPricingRule.building_id == building_id)
+    if room_category_id is not None:
+        q = q.filter(HotelPricingRule.room_category_id == room_category_id)
+    if is_active is not None:
+        q = q.filter(HotelPricingRule.is_active == is_active)
+    return q.order_by(HotelPricingRule.priority.desc(), HotelPricingRule.created_at.desc()).all()
+
+
+@router.post("/pricing-rules", response_model=PricingRuleResponse, status_code=status.HTTP_201_CREATED)
+def create_pricing_rule(
+    payload: PricingRuleCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a pricing rule (discount / markup / flat override) and record audit history."""
+    prop = db.query(HotelProperty).filter(
+        HotelProperty.id == payload.property_id,
+        HotelProperty.tenant_id == current_user.tenant_id,
+    ).first()
+    if not prop:
+        raise HTTPException(status_code=404, detail="Property not found")
+
+    if payload.room_category_id:
+        cat = db.query(HotelRoomCategory).filter(
+            HotelRoomCategory.id == payload.room_category_id,
+            HotelRoomCategory.property_id == payload.property_id,
+        ).first()
+        if not cat:
+            raise HTTPException(status_code=404, detail="Room category not found for this property")
+
+    rule = HotelPricingRule(
+        tenant_id=prop.tenant_id,
+        created_by=current_user.id,
+        **payload.model_dump(),
+    )
+    db.add(rule)
+    db.flush()
+
+    record_pricing_history(
+        db,
+        tenant_id=prop.tenant_id,
+        property_id=prop.id,
+        room_category_id=rule.room_category_id,
+        pricing_rule_id=rule.id,
+        action="RULE_CREATED",
+        rule_name=rule.name,
+        adjustment_type=rule.adjustment_type,
+        percentage=rule.percentage,
+        flat_override=rule.flat_override,
+        notes=rule.reason,
+        current_user=current_user,
+    )
+    db.commit()
+    db.refresh(rule)
+    return rule
+
+
+@router.get("/pricing-rules/calculate")
+def preview_effective_rate(
+    property_id: UUID,
+    category_id: UUID,
+    check_in_date: Optional[date] = None,
+    check_out_date: Optional[date] = None,
+    building_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Preview effective nightly rate for a category + dates after applying active pricing rules."""
+    cat = db.query(HotelRoomCategory).filter(
+        HotelRoomCategory.id == category_id,
+        HotelRoomCategory.property_id == property_id,
+        HotelRoomCategory.tenant_id == current_user.tenant_id,
+    ).first()
+    if not cat:
+        raise HTTPException(status_code=404, detail="Room category not found")
+
+    result = calculate_effective_rate(
+        db,
+        property_id=property_id,
+        category=cat,
+        check_in_date=check_in_date,
+        check_out_date=check_out_date,
+        building_id=building_id,
+    )
+    return {
+        "property_id": str(property_id),
+        "category_id": str(cat.id),
+        "category_name": cat.name,
+        **result,
+    }
+
+
+@router.get("/pricing-rules/history", response_model=List[PricingHistoryResponse])
+def get_pricing_history(
+    property_id: UUID,
+    room_category_id: Optional[UUID] = None,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Fetch pricing rule & default base_price change audit history."""
+    q = db.query(HotelPricingHistory).filter(
+        HotelPricingHistory.property_id == property_id,
+        HotelPricingHistory.tenant_id == current_user.tenant_id,
+    )
+    if room_category_id is not None:
+        q = q.filter(HotelPricingHistory.room_category_id == room_category_id)
+    return q.order_by(HotelPricingHistory.created_at.desc()).offset(offset).limit(limit).all()
+
+
+@router.patch("/pricing-rules/{rule_id}", response_model=PricingRuleResponse)
+def update_pricing_rule(
+    rule_id: UUID,
+    payload: PricingRuleUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Update a pricing rule and record audit history."""
+    rule = db.query(HotelPricingRule).filter(
+        HotelPricingRule.id == rule_id,
+        HotelPricingRule.tenant_id == current_user.tenant_id,
+    ).first()
+    if not rule:
+        raise HTTPException(status_code=404, detail="Pricing rule not found")
+
+    updates = payload.model_dump(exclude_unset=True)
+    new_start = updates.get("start_date", rule.start_date)
+    new_end = updates.get("end_date", rule.end_date)
+    if new_start and new_end and new_end < new_start:
+        raise HTTPException(status_code=400, detail="end_date must be on or after start_date")
+
+    for k, v in updates.items():
+        setattr(rule, k, v)
+
+    record_pricing_history(
+        db,
+        tenant_id=rule.tenant_id,
+        property_id=rule.property_id,
+        room_category_id=rule.room_category_id,
+        pricing_rule_id=rule.id,
+        action="RULE_UPDATED",
+        rule_name=rule.name,
+        adjustment_type=rule.adjustment_type,
+        percentage=rule.percentage,
+        flat_override=rule.flat_override,
+        notes=rule.reason,
+        current_user=current_user,
+    )
+    db.commit()
+    db.refresh(rule)
+    return rule
+
+
+@router.patch("/pricing-rules/{rule_id}/toggle", response_model=PricingRuleResponse)
+def toggle_pricing_rule(
+    rule_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Toggle a pricing rule's is_active flag and record audit history."""
+    rule = db.query(HotelPricingRule).filter(
+        HotelPricingRule.id == rule_id,
+        HotelPricingRule.tenant_id == current_user.tenant_id,
+    ).first()
+    if not rule:
+        raise HTTPException(status_code=404, detail="Pricing rule not found")
+
+    rule.is_active = not rule.is_active
+    record_pricing_history(
+        db,
+        tenant_id=rule.tenant_id,
+        property_id=rule.property_id,
+        room_category_id=rule.room_category_id,
+        pricing_rule_id=rule.id,
+        action="RULE_TOGGLED",
+        rule_name=rule.name,
+        adjustment_type=rule.adjustment_type,
+        percentage=rule.percentage,
+        flat_override=rule.flat_override,
+        notes=f"Rule {'activated' if rule.is_active else 'deactivated'}",
+        current_user=current_user,
+    )
+    db.commit()
+    db.refresh(rule)
+    return rule
+
+
+@router.delete("/pricing-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_pricing_rule(
+    rule_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a pricing rule and record audit history."""
+    rule = db.query(HotelPricingRule).filter(
+        HotelPricingRule.id == rule_id,
+        HotelPricingRule.tenant_id == current_user.tenant_id,
+    ).first()
+    if not rule:
+        raise HTTPException(status_code=404, detail="Pricing rule not found")
+
+    record_pricing_history(
+        db,
+        tenant_id=rule.tenant_id,
+        property_id=rule.property_id,
+        room_category_id=rule.room_category_id,
+        pricing_rule_id=rule.id,
+        action="RULE_DELETED",
+        rule_name=rule.name,
+        adjustment_type=rule.adjustment_type,
+        percentage=rule.percentage,
+        flat_override=rule.flat_override,
+        notes=rule.reason,
+        current_user=current_user,
+    )
+    db.delete(rule)
+    db.commit()
+    return None

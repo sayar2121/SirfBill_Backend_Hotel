@@ -13,6 +13,7 @@ from models.database import get_db
 from models.user import User
 from models.hotel_property import HotelProperty, HotelRoom, HotelRoomCategory
 from utils.hotel_receipt_pdf import generate_reservation_receipt_pdf
+from utils.hotel_pricing_helper import calculate_effective_rate, resolve_room_pricing
 from models.hotel_guest import HotelGuest
 from models.hotel_reservation import (
     HotelReservation,
@@ -114,22 +115,30 @@ def _create_reservation_and_folio(
 
     # Calculate total room charge
     total_room_charge = Decimal("0.00")
+    applied_rule_names = []
     for r in rooms:
         item = ReservationRoomInput.model_validate(r) if isinstance(r, dict) else r
+        resolved = resolve_room_pricing(db, reservation_data["property_id"], item, reservation_data["check_in_date"], reservation_data["check_out_date"])
+        nightly_rate = resolved["nightly_rate"]
+        if resolved["pricing_rule_name"]:
+            applied_rule_names.append(resolved["pricing_rule_name"])
         rr = HotelReservationRoom(
             reservation_id=res.id,
             room_category_id=item.room_category_id,
             room_id=item.room_id,
             rate_plan_id=item.rate_plan_id,
-            nightly_rate=item.nightly_rate,
+            nightly_rate=nightly_rate,
             accompanying_guests=item.accompanying_guests,
             is_complimentary=item.is_complimentary,
             discount_amount=item.discount_amount,
             discount_reason=item.discount_reason,
+            pricing_rule_id=resolved["pricing_rule_id"],
+            pricing_rule_name=resolved["pricing_rule_name"],
+            pricing_adjustment_amount=resolved["pricing_adjustment_amount"],
         )
         db.add(rr)
         if not item.is_complimentary:
-            total_room_charge += max((item.nightly_rate - item.discount_amount), Decimal("0.00")) * nights
+            total_room_charge += max((nightly_rate - item.discount_amount), Decimal("0.00")) * nights
 
     # Create folio
     advance_amount = reservation_data.get("advance_amount", Decimal("0.00"))
@@ -147,11 +156,12 @@ def _create_reservation_and_folio(
 
     # Add initial folio item for room charges
     if total_room_charge > 0:
+        rule_suffix = f" ({', '.join(dict.fromkeys(applied_rule_names))})" if applied_rule_names else ""
         db.add(HotelFolioItem(
             folio_id=folio.id,
             source_module="Room",
             reference_id=str(res.id),
-            description=f"Room charges for {nights} night(s)",
+            description=f"Room charges for {nights} night(s){rule_suffix}",
             amount=total_room_charge,
             posted_by=current_user.id,
         ))
@@ -742,8 +752,17 @@ def list_available_rooms(
         rooms_q = rooms_q.filter(~HotelRoom.id.in_(occupied_ids))
 
     rows = rooms_q.order_by(HotelRoom.floor_number, HotelRoom.room_number).all()
-    return [
-        {
+    result = []
+    for room, cat in rows:
+        rate_info = calculate_effective_rate(
+            db,
+            property_id=property_id,
+            category=cat,
+            check_in_date=check_in_date,
+            check_out_date=check_out_date,
+            building_id=room.building_id,
+        )
+        result.append({
             "id": room.id,
             "room_number": room.room_number,
             "floor_id": room.floor_id,
@@ -751,14 +770,17 @@ def list_available_rooms(
             "building_id": room.building_id,
             "category_id": room.category_id,
             "category_name": cat.name,
-            "base_price": float(cat.base_price),
+            "default_base_price": rate_info["default_base_price"],
+            "base_price": rate_info["effective_rate"],
+            "effective_rate": rate_info["effective_rate"],
+            "adjustment_amount": rate_info["adjustment_amount"],
+            "applied_pricing_rule": rate_info["applied_rule"],
             "bed_config": room.bed_config,
             "status": room.status,
             "amenities": room.amenities or [],
             "photos": room.photos or [],
-        }
-        for room, cat in rows
-    ]
+        })
+    return result
 
 
 def _build_receipt_bundle(db: Session, res: HotelReservation) -> dict:
@@ -780,9 +802,13 @@ def _build_receipt_bundle(db: Session, res: HotelReservation) -> dict:
         room_lines.append({
             "room_number": room_obj.room_number if room_obj else "Unassigned",
             "category_name": cat_obj.name if cat_obj else "Room",
+            "default_base_price": float(cat_obj.base_price) if cat_obj else float(rr.nightly_rate or 0),
             "nightly_rate": float(rr.nightly_rate),
             "discount_amount": float(rr.discount_amount or 0),
             "is_complimentary": bool(rr.is_complimentary),
+            "pricing_rule_id": str(rr.pricing_rule_id) if rr.pricing_rule_id else None,
+            "pricing_rule_name": rr.pricing_rule_name,
+            "pricing_adjustment_amount": float(rr.pricing_adjustment_amount or 0),
         })
 
     receipt_url = generate_reservation_receipt_pdf(prop, guest, res, folio, room_lines, payments)
@@ -850,10 +876,16 @@ def create_front_desk_booking(
             raise HTTPException(status_code=409, detail="Selected room is already booked for those dates")
 
     nights = _calculate_nights(payload.check_in_date, payload.check_out_date)
+    resolved_rooms = []
+    applied_rule_names = []
     total_room_charge = Decimal("0.00")
     for r in payload.rooms:
+        resolved = resolve_room_pricing(db, payload.property_id, r, payload.check_in_date, payload.check_out_date)
+        resolved_rooms.append(resolved)
+        if resolved["pricing_rule_name"]:
+            applied_rule_names.append(resolved["pricing_rule_name"])
         if not r.is_complimentary:
-            total_room_charge += max((r.nightly_rate - r.discount_amount), Decimal("0.00")) * nights
+            total_room_charge += max((resolved["nightly_rate"] - r.discount_amount), Decimal("0.00")) * nights
 
     balance_due = total_room_charge - payload.advance_amount
     payment_status = "Paid" if balance_due <= 0 else ("Partial" if payload.advance_amount > 0 else "Pending")
@@ -880,17 +912,21 @@ def create_front_desk_booking(
     db.add(res)
     db.flush()
 
-    for r in payload.rooms:
+    for idx, r in enumerate(payload.rooms):
+        res_info = resolved_rooms[idx]
         db.add(HotelReservationRoom(
             reservation_id=res.id,
             room_category_id=r.room_category_id,
             room_id=r.room_id,
             rate_plan_id=r.rate_plan_id,
-            nightly_rate=r.nightly_rate,
+            nightly_rate=res_info["nightly_rate"],
             accompanying_guests=r.accompanying_guests,
             is_complimentary=r.is_complimentary,
             discount_amount=r.discount_amount,
             discount_reason=r.discount_reason,
+            pricing_rule_id=res_info["pricing_rule_id"],
+            pricing_rule_name=res_info["pricing_rule_name"],
+            pricing_adjustment_amount=res_info["pricing_adjustment_amount"],
         ))
         if payload.check_in_now and r.room_id:
             rm = db.query(HotelRoom).filter(HotelRoom.id == r.room_id).first()
@@ -911,11 +947,12 @@ def create_front_desk_booking(
     db.flush()
 
     if total_room_charge > 0:
+        rule_suffix = f" ({', '.join(dict.fromkeys(applied_rule_names))})" if applied_rule_names else ""
         db.add(HotelFolioItem(
             folio_id=folio.id,
             source_module="Room",
             reference_id=str(res.id),
-            description=f"Room charges for {nights} night(s)",
+            description=f"Room charges for {nights} night(s){rule_suffix}",
             amount=total_room_charge,
             posted_by=current_user.id,
         ))

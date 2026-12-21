@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, Numeric, Boolean, DateTime, ForeignKey, Text, func
+from sqlalchemy import Column, String, Integer, Numeric, Boolean, Date, DateTime, ForeignKey, Text, func
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 
@@ -158,3 +158,49 @@ class HotelAmenity(Base):
     description = Column(Text, nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class HotelPricingRule(Base):
+    """Dynamic pricing rules (discount / markup / flat override) affecting room rates."""
+    __tablename__ = "hotel_pricing_rules"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True, index=True)
+    room_category_id = Column(UUID(as_uuid=True), ForeignKey("hotel_room_categories.id", ondelete="CASCADE"), nullable=True, index=True)
+    name = Column(String(150), nullable=False)
+    reason = Column(Text, nullable=True)
+    adjustment_type = Column(String(20), default="discount", nullable=False)  # discount | markup | flat_override
+    percentage = Column(Numeric(6, 2), default=0, nullable=False)
+    flat_override = Column(Numeric(12, 2), nullable=True)
+    start_date = Column(Date, nullable=True)
+    end_date = Column(Date, nullable=True)
+    days_of_week = Column(JSONB, default=list, nullable=False)
+    priority = Column(Integer, default=10, nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False, index=True)
+    created_by = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class HotelPricingHistory(Base):
+    """Audit log for pricing rule changes and category default base_price updates."""
+    __tablename__ = "hotel_pricing_history"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    room_category_id = Column(UUID(as_uuid=True), ForeignKey("hotel_room_categories.id", ondelete="SET NULL"), nullable=True, index=True)
+    pricing_rule_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    action = Column(String(40), nullable=False)  # RULE_CREATED | RULE_UPDATED | RULE_TOGGLED | RULE_DELETED | DEFAULT_PRICE_UPDATED
+    rule_name = Column(String(150), nullable=True)
+    adjustment_type = Column(String(20), nullable=True)
+    percentage = Column(Numeric(6, 2), nullable=True)
+    flat_override = Column(Numeric(12, 2), nullable=True)
+    previous_base_price = Column(Numeric(12, 2), nullable=True)
+    new_base_price = Column(Numeric(12, 2), nullable=True)
+    notes = Column(Text, nullable=True)
+    changed_by = Column(UUID(as_uuid=True), nullable=True)
+    changed_by_name = Column(String(150), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)

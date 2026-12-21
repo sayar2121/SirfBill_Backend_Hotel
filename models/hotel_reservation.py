@@ -97,6 +97,9 @@ class HotelReservationRoom(Base):
     is_complimentary = Column(Boolean, default=False)  # Comp room
     discount_amount = Column(Numeric(12, 2), default=0)  # Room-level discount
     discount_reason = Column(String(100), nullable=True)
+    pricing_rule_id = Column(UUID(as_uuid=True), ForeignKey("hotel_pricing_rules.id", ondelete="SET NULL"), nullable=True, index=True)
+    pricing_rule_name = Column(String(150), nullable=True)
+    pricing_adjustment_amount = Column(Numeric(12, 2), default=0)
     
     reservation = relationship("HotelReservation", back_populates="rooms")
 

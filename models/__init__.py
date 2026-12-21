@@ -20,6 +20,8 @@ from .hotel_property import (
     HotelRoom,
     HotelFloor,
     HotelRatePlan,
+    HotelPricingRule,
+    HotelPricingHistory,
 )
 from .hotel_guest import HotelGuest
 from .hotel_reservation import (

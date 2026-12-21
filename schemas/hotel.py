@@ -194,7 +194,8 @@ class ReservationRoomInput(BaseModel):
     room_category_id: UUID
     room_id: Optional[UUID] = None
     rate_plan_id: Optional[UUID] = None
-    nightly_rate: Decimal
+    pricing_rule_id: Optional[UUID] = None
+    nightly_rate: Optional[Decimal] = None
     accompanying_guests: List[Dict[str, Any]] = Field(default_factory=list)
     is_complimentary: bool = False
     discount_amount: Decimal = Decimal("0.00")
@@ -589,3 +590,103 @@ class AmenityUpdate(BaseModel):
     icon: Optional[str] = None
     description: Optional[str] = None
     is_active: Optional[bool] = None
+
+
+# ============================================================
+# Hotel Pricing Rules & Category Price Update Schemas
+# ============================================================
+
+class RoomCategoryUpdate(BaseModel):
+    name: Optional[str] = None
+    base_price: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    max_adults: Optional[int] = Field(default=None, ge=1)
+    max_children: Optional[int] = Field(default=None, ge=0)
+    standard_occupancy: Optional[int] = Field(default=None, ge=1)
+    extra_bed_charge: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    amenities: Optional[List[str]] = None
+    reason: Optional[str] = None
+
+
+class PricingRuleCreate(BaseModel):
+    property_id: UUID
+    building_id: Optional[UUID] = None
+    room_category_id: Optional[UUID] = None
+    name: str
+    reason: Optional[str] = None
+    adjustment_type: str = "discount"  # discount | markup | flat_override
+    percentage: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=Decimal("500.00"))
+    flat_override: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    days_of_week: List[Any] = Field(default_factory=list)
+    priority: int = 10
+    is_active: bool = True
+
+    @model_validator(mode="after")
+    def validate_rule(self):
+        if self.adjustment_type not in ("discount", "markup", "flat_override"):
+            raise ValueError("adjustment_type must be 'discount', 'markup', or 'flat_override'")
+        if self.adjustment_type == "flat_override" and self.flat_override is None:
+            raise ValueError("flat_override is required when adjustment_type is 'flat_override'")
+        if self.start_date and self.end_date and self.end_date < self.start_date:
+            raise ValueError("end_date must be on or after start_date")
+        return self
+
+
+class PricingRuleUpdate(BaseModel):
+    building_id: Optional[UUID] = None
+    room_category_id: Optional[UUID] = None
+    name: Optional[str] = None
+    reason: Optional[str] = None
+    adjustment_type: Optional[str] = None
+    percentage: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"), le=Decimal("500.00"))
+    flat_override: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    days_of_week: Optional[List[Any]] = None
+    priority: Optional[int] = None
+    is_active: Optional[bool] = None
+
+
+class PricingRuleResponse(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    property_id: UUID
+    building_id: Optional[UUID] = None
+    room_category_id: Optional[UUID] = None
+    name: str
+    reason: Optional[str] = None
+    adjustment_type: str
+    percentage: Decimal
+    flat_override: Optional[Decimal] = None
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    days_of_week: List[Any] = Field(default_factory=list)
+    priority: int
+    is_active: bool
+    created_by: Optional[UUID] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PricingHistoryResponse(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    property_id: UUID
+    room_category_id: Optional[UUID] = None
+    pricing_rule_id: Optional[UUID] = None
+    action: str
+    rule_name: Optional[str] = None
+    adjustment_type: Optional[str] = None
+    percentage: Optional[Decimal] = None
+    flat_override: Optional[Decimal] = None
+    previous_base_price: Optional[Decimal] = None
+    new_base_price: Optional[Decimal] = None
+    notes: Optional[str] = None
+    changed_by: Optional[UUID] = None
+    changed_by_name: Optional[str] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

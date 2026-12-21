@@ -49,12 +49,18 @@ def generate_reservation_receipt_pdf(prop, guest, reservation, folio, room_lines
     elements.append(meta_table)
 
     elements.append(Paragraph("Room Details", section_style))
-    room_rows = [["Room", "Category", "Nightly Rate", "Discount", "Nights", "Line Total"]]
+    room_rows = [["Room", "Category / Pricing Rule", "Nightly Rate", "Discount", "Nights", "Line Total"]]
     for rl in room_lines:
         line_total = Decimal("0.00") if rl["is_complimentary"] else max(Decimal(str(rl["nightly_rate"])) - Decimal(str(rl["discount_amount"])), Decimal("0.00")) * reservation.nights
+        cat_label = rl["category_name"]
+        rule_name = rl.get("pricing_rule_name")
+        adj = Decimal(str(rl.get("pricing_adjustment_amount") or 0))
+        if rule_name:
+            sign = "+" if adj > 0 else ""
+            cat_label = f"{cat_label}\n[{rule_name}: {sign}INR {adj:.2f}/night]"
         room_rows.append([
             rl["room_number"],
-            rl["category_name"],
+            cat_label,
             "COMP" if rl["is_complimentary"] else f"INR {rl['nightly_rate']:.2f}",
             f"INR {rl['discount_amount']:.2f}",
             str(reservation.nights),
