@@ -27,4 +27,6 @@ class HotelGuest(Base):
     outstanding_balance = Column(Numeric(14, 2), default=0)
     dob = Column(Date, nullable=True)
     anniversary = Column(Date, nullable=True)
+    gender = Column(String(30), nullable=True)
+    notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
