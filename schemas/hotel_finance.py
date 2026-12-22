@@ -120,6 +120,7 @@ class EventBookingCreate(BaseModel):
     decoration_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
     additional_services: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
     discount_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    discount_percentage: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"), le=Decimal("100.00"))
     tax_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
     advance_paid: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
     payment_mode: str = "Cash"
@@ -145,6 +146,7 @@ class EventBookingUpdate(BaseModel):
     decoration_amount: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
     additional_services: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
     discount_amount: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    discount_percentage: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"), le=Decimal("100.00"))
     tax_amount: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
     packages: Optional[List[Dict[str, Any]]] = None
     notes: Optional[str] = None

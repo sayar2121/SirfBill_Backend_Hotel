@@ -113,12 +113,14 @@ class HotelEventBooking(Base):
     decoration_amount = Column(Numeric(12, 2), default=0)
     additional_services = Column(Numeric(12, 2), default=0)
     discount_amount = Column(Numeric(12, 2), default=0)
+    discount_percentage = Column(Numeric(6, 2), default=0)
     tax_amount = Column(Numeric(12, 2), default=0)
     total_quotation = Column(Numeric(14, 2), default=0)
     advance_paid = Column(Numeric(14, 2), default=0)
     balance_due = Column(Numeric(14, 2), default=0)
     payment_status = Column(String(30), default="Pending")  # Pending, Partial, Paid
     packages = Column(JSONB, default=list)
+    client_documents = Column(JSONB, default=list)
     notes = Column(Text, nullable=True)
     status = Column(String(30), default="Confirmed")  # Enquiry, Quoted, Confirmed, Completed, Cancelled
     created_at = Column(DateTime, default=datetime.utcnow)

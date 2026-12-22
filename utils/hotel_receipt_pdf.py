@@ -131,3 +131,116 @@ def generate_reservation_receipt_pdf(prop, guest, reservation, folio, room_lines
 
     doc.build(elements)
     return f"/uploads/receipts/{filename}"
+
+
+def generate_banquet_receipt_pdf(prop, hall, booking, payments) -> str:
+    """Generate a PDF quotation/receipt for a banquet event booking and return its /uploads URL."""
+    receipts_dir = os.path.join("uploads", "receipts")
+    os.makedirs(receipts_dir, exist_ok=True)
+    code = booking.booking_code or str(booking.id)[:8].upper()
+    filename = f"banquet_{code}_{uuid.uuid4().hex[:6]}.pdf"
+    file_path = os.path.join(receipts_dir, filename)
+
+    doc = SimpleDocTemplate(file_path, pagesize=A4, rightMargin=36, leftMargin=36, topMargin=36, bottomMargin=36)
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("BanquetTitle", parent=styles["Heading1"], alignment=1, fontSize=16, spaceAfter=4)
+    subtitle_style = ParagraphStyle("BanquetSub", parent=styles["Normal"], alignment=1, fontSize=9, textColor=colors.grey)
+    section_style = ParagraphStyle("BanquetSec", parent=styles["Heading3"], fontSize=11, spaceBefore=10, spaceAfter=6)
+
+    elements = []
+    if prop:
+        elements.append(Paragraph(f"<b>{prop.name}</b>", title_style))
+        prop_meta = " | ".join(filter(None, [prop.address, prop.city, prop.state, f"Phone: {prop.phone}" if prop.phone else None, f"GSTIN: {prop.gstin}" if prop.gstin else None]))
+        if prop_meta:
+            elements.append(Paragraph(prop_meta, subtitle_style))
+    elements.append(Spacer(1, 0.16 * inch))
+    elements.append(Paragraph("<b>BANQUET &amp; EVENT QUOTATION / RECEIPT</b>", ParagraphStyle("BanquetSubH", parent=styles["Heading2"], alignment=1, fontSize=12)))
+    elements.append(Spacer(1, 0.14 * inch))
+
+    time_slot = f"{booking.start_time or '-'} to {booking.end_time or '-'}" if (booking.start_time or booking.end_time) else "-"
+    meta_rows = [
+        ["Booking Code:", code, "Event Type:", booking.event_type],
+        ["Event Title:", booking.event_title or f"{booking.client_name} ({booking.event_type})", "Event Date:", str(booking.event_date)],
+        ["Hall / Venue:", hall.name if hall else "N/A", "Time Slot:", time_slot],
+        ["Client Name:", booking.client_name, "Phone:", booking.client_phone],
+        ["Guests:", str(booking.expected_guests or 50), "Status:", f"{booking.status} ({booking.payment_status or 'Pending'})"],
+    ]
+    meta_table = Table(meta_rows, colWidths=[1.15 * inch, 2.35 * inch, 1.15 * inch, 2.35 * inch])
+    meta_table.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+        ("FONTNAME", (2, 0), (2, -1), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("BOX", (0, 0), (-1, -1), 0.5, colors.lightgrey),
+        ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.whitesmoke),
+    ]))
+    elements.append(meta_table)
+
+    elements.append(Paragraph("Pricing &amp; Quotation Breakdown", section_style))
+    hall_rent = Decimal(str(booking.hall_rent or 0))
+    catering = Decimal(str(booking.catering_amount or 0))
+    decoration = Decimal(str(booking.decoration_amount or 0))
+    additional = Decimal(str(booking.additional_services or 0))
+    discount = Decimal(str(booking.discount_amount or 0))
+    disc_pct = Decimal(str(booking.discount_percentage or 0))
+    tax = Decimal(str(booking.tax_amount or 0))
+    total_q = Decimal(str(booking.total_quotation or 0))
+    adv_paid = Decimal(str(booking.advance_paid or 0))
+    bal_due = Decimal(str(booking.balance_due if booking.balance_due is not None else max(total_q - adv_paid, Decimal("0.00"))))
+
+    disc_label = f"Discount ({disc_pct:.1f}%)" if disc_pct > 0 else "Discount"
+    charge_rows = [
+        ["Description", "Amount"],
+        ["Hall Rent", f"INR {hall_rent:.2f}"],
+        ["Catering", f"INR {catering:.2f}"],
+        ["Decoration", f"INR {decoration:.2f}"],
+        ["Additional Services / Packages", f"INR {additional:.2f}"],
+        [disc_label, f"- INR {discount:.2f}"],
+        ["Taxes", f"INR {tax:.2f}"],
+        ["Total Quotation", f"INR {total_q:.2f}"],
+        ["Advance / Payments Received", f"INR {adv_paid:.2f}"],
+        ["Remaining Balance Due", f"INR {bal_due:.2f}"],
+    ]
+    charge_table = Table(charge_rows, colWidths=[4.8 * inch, 2.2 * inch])
+    charge_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 9.5),
+        ("ALIGN", (1, 1), (1, -1), "RIGHT"),
+        ("FONTNAME", (0, 7), (-1, 7), "Helvetica-Bold"),
+        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#F1F5F9")),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    elements.append(charge_table)
+
+    if payments:
+        elements.append(Paragraph("Payment Transactions", section_style))
+        pay_rows = [["Date", "Mode", "Reference", "Amount"]]
+        for p in payments:
+            pay_rows.append([
+                p.paid_at.strftime("%Y-%m-%d %H:%M") if p.paid_at else "-",
+                p.mode or "-",
+                p.reference_no or "-",
+                f"INR {Decimal(str(p.amount)):.2f}",
+            ])
+        pay_table = Table(pay_rows, colWidths=[1.8 * inch, 1.5 * inch, 2.2 * inch, 1.5 * inch])
+        pay_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#334155")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+            ("ALIGN", (3, 1), (3, -1), "RIGHT"),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        elements.append(pay_table)
+
+    elements.append(Spacer(1, 0.25 * inch))
+    elements.append(Paragraph("Thank you for choosing us. This is a computer-generated quotation &amp; receipt.", subtitle_style))
+    doc.build(elements)
+    return f"/uploads/receipts/{filename}"

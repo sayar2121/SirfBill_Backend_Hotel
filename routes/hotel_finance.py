@@ -5,14 +5,15 @@ from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
 from models.database import get_db
 from models.user import User
-from models.hotel_property import HotelBuilding, HotelRoom
+from models.hotel_property import HotelBuilding, HotelProperty, HotelRoom
+from utils.hotel_receipt_pdf import generate_banquet_receipt_pdf
 from models.hotel_reservation import HotelFolioItem
 from models.hotel_finance import (
     HotelChartOfAccounts,
@@ -144,7 +145,11 @@ def _recalc_event_totals(booking: HotelEventBooking) -> None:
         + Decimal(str(booking.decoration_amount or 0))
         + Decimal(str(booking.additional_services or 0))
     )
+    disc_pct = Decimal(str(booking.discount_percentage or 0))
     discount = Decimal(str(booking.discount_amount or 0))
+    if disc_pct > 0 and discount == 0:
+        discount = (subtotal * disc_pct / Decimal("100")).quantize(Decimal("0.01"))
+        booking.discount_amount = discount
     tax = Decimal(str(booking.tax_amount or 0))
     total = max(subtotal - discount + tax, Decimal("0.00"))
     advance = Decimal(str(booking.advance_paid or 0))
@@ -159,11 +164,54 @@ def _recalc_event_totals(booking: HotelEventBooking) -> None:
         booking.payment_status = "Pending"
 
 
+def _build_banquet_receipt_bundle(db: Session, booking: HotelEventBooking, hall: Optional[HotelBanquetHall] = None, payments: Optional[list] = None) -> dict:
+    prop = db.query(HotelProperty).filter(HotelProperty.id == booking.property_id).first()
+    if hall is None:
+        hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == booking.hall_id).first()
+    if payments is None:
+        payments = db.query(HotelEventPayment).filter(HotelEventPayment.booking_id == booking.id).order_by(HotelEventPayment.paid_at.asc()).all()
+    receipt_url = generate_banquet_receipt_pdf(prop, hall, booking, payments)
+    return {
+        "receipt_url": receipt_url,
+        "receipt": {
+            "booking_code": booking.booking_code,
+            "event_title": booking.event_title or f"{booking.client_name} ({booking.event_type})",
+            "event_type": booking.event_type,
+            "event_date": str(booking.event_date),
+            "hall_name": hall.name if hall else None,
+            "client_name": booking.client_name,
+            "client_phone": booking.client_phone,
+            "hall_rent": float(booking.hall_rent or 0),
+            "catering_amount": float(booking.catering_amount or 0),
+            "decoration_amount": float(booking.decoration_amount or 0),
+            "additional_services": float(booking.additional_services or 0),
+            "discount_amount": float(booking.discount_amount or 0),
+            "discount_percentage": float(booking.discount_percentage or 0),
+            "tax_amount": float(booking.tax_amount or 0),
+            "total_quotation": float(booking.total_quotation or 0),
+            "advance_paid": float(booking.advance_paid or 0),
+            "balance_due": float(booking.balance_due or 0),
+            "payment_status": booking.payment_status or "Pending",
+            "payments": [
+                {
+                    "id": str(p.id),
+                    "amount": float(p.amount),
+                    "mode": p.mode,
+                    "reference_no": p.reference_no,
+                    "paid_at": p.paid_at.isoformat() if p.paid_at else None,
+                }
+                for p in payments
+            ],
+        },
+    }
+
+
 def _serialize_event_booking(
     booking: HotelEventBooking,
     hall: Optional[HotelBanquetHall] = None,
     building_name: Optional[str] = None,
     payments: Optional[list] = None,
+    receipt_bundle: Optional[dict] = None,
 ) -> dict:
     total = float(booking.total_quotation or 0)
     advance = float(booking.advance_paid or 0)
@@ -190,12 +238,14 @@ def _serialize_event_booking(
         "decoration_amount": float(booking.decoration_amount or 0),
         "additional_services": float(booking.additional_services or 0),
         "discount_amount": float(booking.discount_amount or 0),
+        "discount_percentage": float(booking.discount_percentage or 0),
         "tax_amount": float(booking.tax_amount or 0),
         "total_quotation": total,
         "advance_paid": advance,
         "balance_due": balance,
         "payment_status": booking.payment_status or "Pending",
         "packages": booking.packages or [],
+        "client_documents": booking.client_documents or [],
         "notes": booking.notes,
         "status": booking.status,
         "created_at": booking.created_at.isoformat() if booking.created_at else None,
@@ -212,6 +262,9 @@ def _serialize_event_booking(
             }
             for p in payments
         ]
+    if receipt_bundle is not None:
+        data["receipt_url"] = receipt_bundle["receipt_url"]
+        data["receipt"] = receipt_bundle["receipt"]
     return data
 
 
@@ -605,7 +658,8 @@ def create_event_booking(payload: EventBookingCreate, db: Session = Depends(get_
     db.refresh(booking)
     b_name = db.query(HotelBuilding.name).filter(HotelBuilding.id == booking.building_id).scalar() if booking.building_id else None
     payments = db.query(HotelEventPayment).filter(HotelEventPayment.booking_id == booking.id).order_by(HotelEventPayment.paid_at.asc()).all()
-    return _serialize_event_booking(booking, hall=hall, building_name=b_name, payments=payments)
+    bundle = _build_banquet_receipt_bundle(db, booking, hall=hall, payments=payments)
+    return _serialize_event_booking(booking, hall=hall, building_name=b_name, payments=payments, receipt_bundle=bundle)
 
 
 @router.patch("/banquets/bookings/{booking_id}")
@@ -641,7 +695,97 @@ def update_event_booking(
     hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == booking.hall_id).first()
     b_name = db.query(HotelBuilding.name).filter(HotelBuilding.id == booking.building_id).scalar() if booking.building_id else None
     payments = db.query(HotelEventPayment).filter(HotelEventPayment.booking_id == booking.id).order_by(HotelEventPayment.paid_at.asc()).all()
-    return _serialize_event_booking(booking, hall=hall, building_name=b_name, payments=payments)
+    bundle = _build_banquet_receipt_bundle(db, booking, hall=hall, payments=payments)
+    return _serialize_event_booking(booking, hall=hall, building_name=b_name, payments=payments, receipt_bundle=bundle)
+
+
+@router.get("/banquets/bookings/{booking_id}/receipt")
+def get_event_booking_receipt(booking_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    booking = db.query(HotelEventBooking).filter(HotelEventBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Event booking not found")
+    return _build_banquet_receipt_bundle(db, booking)
+
+
+@router.post("/banquets/bookings/{booking_id}/documents", status_code=status.HTTP_201_CREATED)
+async def upload_event_booking_documents(
+    booking_id: UUID,
+    documents: list[UploadFile] = File(..., description="Client documents (.pdf, .jpg, .jpeg, .png, .webp)"),
+    documents_meta: Optional[str] = Form(None, description="JSON array of {id_type, id_number?, custom_details?}"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    import json
+
+    booking = db.query(HotelEventBooking).filter(HotelEventBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Event booking not found")
+
+    meta_list = []
+    if documents_meta:
+        try:
+            meta_list = json.loads(documents_meta)
+            if not isinstance(meta_list, list):
+                raise ValueError("documents_meta must be a JSON array")
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid documents_meta: {exc}")
+
+    upload_dir = os.path.join("uploads", "banquets", "documents", str(booking_id))
+    os.makedirs(upload_dir, exist_ok=True)
+    allowed_extensions = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
+    docs = list(booking.client_documents or [])
+
+    for i, file in enumerate(documents):
+        if not file or not file.filename:
+            continue
+        ext = os.path.splitext(file.filename)[1].lower()
+        if ext not in allowed_extensions:
+            raise HTTPException(status_code=400, detail="Invalid file type. Allowed: .pdf, .jpg, .jpeg, .png, .webp")
+        filename = f"doc_{uuid.uuid4().hex[:8]}{ext}"
+        file_path = os.path.join(upload_dir, filename)
+        content = await file.read()
+        with open(file_path, "wb") as f:
+            f.write(content)
+
+        meta = meta_list[i] if i < len(meta_list) and isinstance(meta_list[i], dict) else {}
+        docs.append({
+            "id_type": meta.get("id_type") or "Other",
+            "id_number": meta.get("id_number") or "",
+            "custom_details": meta.get("custom_details"),
+            "document_url": f"/uploads/banquets/documents/{booking_id}/{filename}",
+            "verified_by": str(current_user.id),
+            "verified_at": datetime.utcnow().isoformat(),
+        })
+
+    booking.client_documents = docs
+    db.commit()
+    db.refresh(booking)
+    return {"booking_id": str(booking.id), "client_documents": booking.client_documents}
+
+
+@router.delete("/banquets/bookings/{booking_id}/documents/{doc_index}")
+def delete_event_booking_document(
+    booking_id: UUID,
+    doc_index: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    booking = db.query(HotelEventBooking).filter(HotelEventBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Event booking not found")
+
+    docs = list(booking.client_documents or [])
+    if doc_index < 0 or doc_index >= len(docs):
+        raise HTTPException(status_code=404, detail="Document index out of range")
+
+    removed = docs.pop(doc_index)
+    local_path = (removed.get("document_url") or "").lstrip("/")
+    if local_path.startswith("uploads/banquets/documents/") and os.path.exists(local_path):
+        os.remove(local_path)
+
+    booking.client_documents = docs
+    db.commit()
+    return {"booking_id": str(booking.id), "client_documents": booking.client_documents}
 
 
 @router.post("/banquets/bookings/{booking_id}/collect-payment")
@@ -674,7 +818,97 @@ def collect_event_payment(
     hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == booking.hall_id).first()
     b_name = db.query(HotelBuilding.name).filter(HotelBuilding.id == booking.building_id).scalar() if booking.building_id else None
     payments = db.query(HotelEventPayment).filter(HotelEventPayment.booking_id == booking.id).order_by(HotelEventPayment.paid_at.asc()).all()
-    return _serialize_event_booking(booking, hall=hall, building_name=b_name, payments=payments)
+    bundle = _build_banquet_receipt_bundle(db, booking, hall=hall, payments=payments)
+    return _serialize_event_booking(booking, hall=hall, building_name=b_name, payments=payments, receipt_bundle=bundle)
+
+
+@router.get("/banquets/bookings/{booking_id}/receipt")
+def get_event_booking_receipt(booking_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    booking = db.query(HotelEventBooking).filter(HotelEventBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Event booking not found")
+    return _build_banquet_receipt_bundle(db, booking)
+
+
+@router.post("/banquets/bookings/{booking_id}/documents", status_code=status.HTTP_201_CREATED)
+async def upload_event_booking_documents(
+    booking_id: UUID,
+    documents: list[UploadFile] = File(..., description="Client documents (.pdf, .jpg, .jpeg, .png, .webp)"),
+    documents_meta: Optional[str] = Form(None, description="JSON array of {id_type, id_number?, custom_details?}"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    import json
+
+    booking = db.query(HotelEventBooking).filter(HotelEventBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Event booking not found")
+
+    meta_list = []
+    if documents_meta:
+        try:
+            meta_list = json.loads(documents_meta)
+            if not isinstance(meta_list, list):
+                raise ValueError("documents_meta must be a JSON array")
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid documents_meta: {exc}")
+
+    upload_dir = os.path.join("uploads", "banquets", "documents", str(booking_id))
+    os.makedirs(upload_dir, exist_ok=True)
+    allowed_extensions = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
+    docs = list(booking.client_documents or [])
+
+    for i, file in enumerate(documents):
+        if not file or not file.filename:
+            continue
+        ext = os.path.splitext(file.filename)[1].lower()
+        if ext not in allowed_extensions:
+            raise HTTPException(status_code=400, detail="Invalid file type. Allowed: .pdf, .jpg, .jpeg, .png, .webp")
+        filename = f"doc_{uuid.uuid4().hex[:8]}{ext}"
+        file_path = os.path.join(upload_dir, filename)
+        content = await file.read()
+        with open(file_path, "wb") as f:
+            f.write(content)
+
+        meta = meta_list[i] if i < len(meta_list) and isinstance(meta_list[i], dict) else {}
+        docs.append({
+            "id_type": meta.get("id_type") or "Other",
+            "id_number": meta.get("id_number") or "",
+            "custom_details": meta.get("custom_details"),
+            "document_url": f"/uploads/banquets/documents/{booking_id}/{filename}",
+            "verified_by": str(current_user.id),
+            "verified_at": datetime.utcnow().isoformat(),
+        })
+
+    booking.client_documents = docs
+    db.commit()
+    db.refresh(booking)
+    return {"booking_id": str(booking.id), "client_documents": booking.client_documents}
+
+
+@router.delete("/banquets/bookings/{booking_id}/documents/{doc_index}")
+def delete_event_booking_document(
+    booking_id: UUID,
+    doc_index: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    booking = db.query(HotelEventBooking).filter(HotelEventBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Event booking not found")
+
+    docs = list(booking.client_documents or [])
+    if doc_index < 0 or doc_index >= len(docs):
+        raise HTTPException(status_code=404, detail="Document index out of range")
+
+    removed = docs.pop(doc_index)
+    local_path = (removed.get("document_url") or "").lstrip("/")
+    if local_path.startswith("uploads/banquets/documents/") and os.path.exists(local_path):
+        os.remove(local_path)
+
+    booking.client_documents = docs
+    db.commit()
+    return {"booking_id": str(booking.id), "client_documents": booking.client_documents}
 
 
 @router.patch("/banquets/bookings/{booking_id}/cancel")

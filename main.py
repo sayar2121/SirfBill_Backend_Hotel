@@ -627,10 +627,12 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS end_time VARCHAR(10);"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS expected_guests INTEGER DEFAULT 50;"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(12, 2) DEFAULT 0;"))
+        conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS discount_percentage NUMERIC(6, 2) DEFAULT 0;"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS tax_amount NUMERIC(12, 2) DEFAULT 0;"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS balance_due NUMERIC(14, 2) DEFAULT 0;"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS payment_status VARCHAR(30) DEFAULT 'Pending';"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS packages JSONB DEFAULT '[]'::jsonb;"))
+        conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS client_documents JSONB DEFAULT '[]'::jsonb;"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS notes TEXT;"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();"))
 
