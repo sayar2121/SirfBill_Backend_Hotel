@@ -156,6 +156,30 @@ def _serialize_hall(
     }
 
 
+def _calc_days_count(start_date: date, end_date: Optional[date]) -> int:
+    end = end_date or start_date
+    return max((end - start_date).days + 1, 1)
+
+
+def _has_hall_overlap(
+    db: Session,
+    hall_id: UUID,
+    start_date: date,
+    end_date: date,
+    exclude_booking_id: Optional[UUID] = None,
+) -> bool:
+    eff_end = func.coalesce(HotelEventBooking.event_end_date, HotelEventBooking.event_date)
+    q = db.query(HotelEventBooking.id).filter(
+        HotelEventBooking.hall_id == hall_id,
+        HotelEventBooking.status.in_(["Confirmed", "Completed"]),
+        HotelEventBooking.event_date <= end_date,
+        eff_end >= start_date,
+    )
+    if exclude_booking_id is not None:
+        q = q.filter(HotelEventBooking.id != exclude_booking_id)
+    return q.first() is not None
+
+
 def _recalc_event_totals(booking: HotelEventBooking) -> None:
     subtotal = (
         Decimal(str(booking.hall_rent or 0))
@@ -196,6 +220,8 @@ def _build_banquet_receipt_bundle(db: Session, booking: HotelEventBooking, hall:
             "event_title": booking.event_title or f"{booking.client_name} ({booking.event_type})",
             "event_type": booking.event_type,
             "event_date": str(booking.event_date),
+            "event_end_date": str(booking.event_end_date or booking.event_date),
+            "days_count": booking.days_count or _calc_days_count(booking.event_date, booking.event_end_date),
             "hall_name": hall.name if hall else None,
             "client_name": booking.client_name,
             "client_phone": booking.client_phone,
@@ -248,6 +274,8 @@ def _serialize_event_booking(
         "client_email": booking.client_email,
         "event_type": booking.event_type,
         "event_date": str(booking.event_date),
+        "event_end_date": str(booking.event_end_date or booking.event_date),
+        "days_count": booking.days_count or _calc_days_count(booking.event_date, booking.event_end_date),
         "start_time": booking.start_time,
         "end_time": booking.end_time,
         "expected_guests": booking.expected_guests or 50,
@@ -344,16 +372,22 @@ def list_banquet_halls(
 def list_available_banquet_halls(
     property_id: UUID,
     event_date: date = Query(...),
+    event_end_date: Optional[date] = Query(None),
     building_id: Optional[UUID] = None,
     event_type: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    end_dt = event_end_date or event_date
+    if end_dt < event_date:
+        raise HTTPException(status_code=400, detail="event_end_date must be on or after event_date")
+    eff_end = func.coalesce(HotelEventBooking.event_end_date, HotelEventBooking.event_date)
     booked_hall_ids = {
         row[0]
         for row in db.query(HotelEventBooking.hall_id).filter(
             HotelEventBooking.property_id == property_id,
-            HotelEventBooking.event_date == event_date,
+            HotelEventBooking.event_date <= end_dt,
+            eff_end >= event_date,
             HotelEventBooking.status.in_(["Confirmed", "Completed"]),
         ).all()
     }
@@ -637,9 +671,10 @@ def get_banquet_stats(
         halls_q = halls_q.filter(HotelBanquetHall.building_id == building_id)
         bookings_q = bookings_q.filter(HotelEventBooking.building_id == building_id)
 
+    eff_end = func.coalesce(HotelEventBooking.event_end_date, HotelEventBooking.event_date)
     total_halls = halls_q.count()
     upcoming_events = bookings_q.filter(
-        HotelEventBooking.event_date >= date.today(),
+        eff_end >= date.today(),
         HotelEventBooking.status.notin_(["Cancelled", "Completed"]),
     ).count()
     advance_collected = bookings_q.filter(HotelEventBooking.status != "Cancelled").with_entities(
@@ -681,8 +716,9 @@ def list_event_bookings(
         query = query.filter(func.lower(HotelEventBooking.event_type) == event_type.strip().lower())
     if status_filter:
         query = query.filter(HotelEventBooking.status == status_filter)
+    eff_end = func.coalesce(HotelEventBooking.event_end_date, HotelEventBooking.event_date)
     if start_date:
-        query = query.filter(HotelEventBooking.event_date >= start_date)
+        query = query.filter(eff_end >= start_date)
     if end_date:
         query = query.filter(HotelEventBooking.event_date <= end_date)
     if q and q.strip():
@@ -740,32 +776,49 @@ def create_event_booking(payload: EventBookingCreate, db: Session = Depends(get_
     if not hall:
         raise HTTPException(status_code=404, detail="Banquet hall not found for this property")
 
+    end_dt = payload.event_end_date or payload.event_date
+    days_count = _calc_days_count(payload.event_date, end_dt)
+
     if payload.status == "Confirmed":
-        clash = db.query(HotelEventBooking).filter(
-            HotelEventBooking.hall_id == payload.hall_id,
-            HotelEventBooking.event_date == payload.event_date,
-            HotelEventBooking.status == "Confirmed",
-        ).first()
-        if clash:
-            raise HTTPException(status_code=409, detail=f"Hall '{hall.name}' is already booked on {payload.event_date}")
+        if _has_hall_overlap(db, payload.hall_id, payload.event_date, end_dt):
+            raise HTTPException(status_code=409, detail=f"Hall '{hall.name}' is already booked between {payload.event_date} and {end_dt}")
 
     hall_rent = payload.hall_rent
     if hall_rent is None:
         pricing_map = hall.pricing_by_event_type or {}
         type_cfg = pricing_map.get(payload.event_type) if isinstance(pricing_map, dict) else None
         if isinstance(type_cfg, dict) and type_cfg.get("hall_rent") is not None:
-            hall_rent = Decimal(str(type_cfg["hall_rent"]))
+            per_day_rent = Decimal(str(type_cfg["hall_rent"]))
         else:
-            hall_rent = Decimal(str(hall.base_rent or 0))
+            per_day_rent = Decimal(str(hall.base_rent or 0))
+        hall_rent = per_day_rent * days_count
 
-    data = payload.model_dump(exclude={"payment_mode", "hall_rent"})
+    additional_services = payload.additional_services
+    if additional_services == Decimal("0.00") and payload.packages:
+        pkg_total = Decimal("0.00")
+        for pkg in payload.packages:
+            if not isinstance(pkg, dict):
+                continue
+            unit = str(pkg.get("unit") or "flat").lower()
+            price = Decimal(str(pkg.get("price") or 0))
+            qty = Decimal(str(pkg.get("quantity") or 1))
+            if unit == "per_day":
+                pkg_total += price * qty * days_count
+            elif unit == "flat":
+                pkg_total += price * qty
+        additional_services = pkg_total
+
+    data = payload.model_dump(exclude={"payment_mode", "hall_rent", "additional_services", "event_end_date"})
     if not data.get("building_id") and hall.building_id:
         data["building_id"] = hall.building_id
 
     booking = HotelEventBooking(
         **data,
+        event_end_date=end_dt,
+        days_count=days_count,
         booking_code=f"EVT-{uuid.uuid4().hex[:6].upper()}",
         hall_rent=hall_rent,
+        additional_services=additional_services,
     )
     _recalc_event_totals(booking)
     db.add(booking)
@@ -800,20 +853,19 @@ def update_event_booking(
 
     updates = payload.model_dump(exclude_unset=True)
     new_hall_id = updates.get("hall_id", booking.hall_id)
-    new_date = updates.get("event_date", booking.event_date)
+    new_start = updates.get("event_date", booking.event_date)
+    new_end = updates.get("event_end_date", booking.event_end_date or new_start)
+    if new_end < new_start:
+        raise HTTPException(status_code=400, detail="event_end_date must be on or after event_date")
     new_status = updates.get("status", booking.status)
     if new_status == "Confirmed":
-        clash = db.query(HotelEventBooking).filter(
-            HotelEventBooking.id != booking.id,
-            HotelEventBooking.hall_id == new_hall_id,
-            HotelEventBooking.event_date == new_date,
-            HotelEventBooking.status == "Confirmed",
-        ).first()
-        if clash:
-            raise HTTPException(status_code=409, detail=f"Selected hall is already booked on {new_date}")
+        if _has_hall_overlap(db, new_hall_id, new_start, new_end, exclude_booking_id=booking.id):
+            raise HTTPException(status_code=409, detail=f"Selected hall is already booked between {new_start} and {new_end}")
 
     for k, v in updates.items():
         setattr(booking, k, v)
+    booking.event_end_date = new_end
+    booking.days_count = _calc_days_count(new_start, new_end)
     _recalc_event_totals(booking)
     db.commit()
     db.refresh(booking)

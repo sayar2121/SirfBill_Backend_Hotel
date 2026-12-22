@@ -157,10 +157,13 @@ def generate_banquet_receipt_pdf(prop, hall, booking, payments) -> str:
     elements.append(Paragraph("<b>BANQUET &amp; EVENT QUOTATION / RECEIPT</b>", ParagraphStyle("BanquetSubH", parent=styles["Heading2"], alignment=1, fontSize=12)))
     elements.append(Spacer(1, 0.14 * inch))
 
+    days_cnt = getattr(booking, "days_count", None) or 1
+    end_dt = getattr(booking, "event_end_date", None) or booking.event_date
+    date_label = f"{booking.event_date} to {end_dt} ({days_cnt} days)" if days_cnt > 1 else str(booking.event_date)
     time_slot = f"{booking.start_time or '-'} to {booking.end_time or '-'}" if (booking.start_time or booking.end_time) else "-"
     meta_rows = [
         ["Booking Code:", code, "Event Type:", booking.event_type],
-        ["Event Title:", booking.event_title or f"{booking.client_name} ({booking.event_type})", "Event Date:", str(booking.event_date)],
+        ["Event Title:", booking.event_title or f"{booking.client_name} ({booking.event_type})", "Event Dates:", date_label],
         ["Hall / Venue:", hall.name if hall else "N/A", "Time Slot:", time_slot],
         ["Client Name:", booking.client_name, "Phone:", booking.client_phone],
         ["Guests:", str(booking.expected_guests or 50), "Status:", f"{booking.status} ({booking.payment_status or 'Pending'})"],
@@ -189,9 +192,10 @@ def generate_banquet_receipt_pdf(prop, hall, booking, payments) -> str:
     bal_due = Decimal(str(booking.balance_due if booking.balance_due is not None else max(total_q - adv_paid, Decimal("0.00"))))
 
     disc_label = f"Discount ({disc_pct:.1f}%)" if disc_pct > 0 else "Discount"
+    hall_label = f"Hall Rent ({days_cnt} days)" if days_cnt > 1 else "Hall Rent"
     charge_rows = [
         ["Description", "Amount"],
-        ["Hall Rent", f"INR {hall_rent:.2f}"],
+        [hall_label, f"INR {hall_rent:.2f}"],
         ["Catering", f"INR {catering:.2f}"],
         ["Decoration", f"INR {decoration:.2f}"],
         ["Additional Services / Packages", f"INR {additional:.2f}"],

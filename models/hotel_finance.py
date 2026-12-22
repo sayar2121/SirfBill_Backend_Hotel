@@ -133,6 +133,8 @@ class HotelEventBooking(Base):
     client_email = Column(String(150), nullable=True)
     event_type = Column(String(50), nullable=False)  # Wedding, Corporate, Birthday, etc.
     event_date = Column(Date, nullable=False, index=True)
+    event_end_date = Column(Date, nullable=True, index=True)
+    days_count = Column(Integer, default=1, nullable=False)
     start_time = Column(String(10), nullable=True)
     end_time = Column(String(10), nullable=True)
     expected_guests = Column(Integer, default=50)

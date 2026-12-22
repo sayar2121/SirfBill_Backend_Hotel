@@ -118,6 +118,7 @@ class EventBookingCreate(BaseModel):
     client_email: Optional[str] = None
     event_type: str
     event_date: date
+    event_end_date: Optional[date] = None
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     expected_guests: int = Field(default=50, ge=1)
@@ -134,6 +135,12 @@ class EventBookingCreate(BaseModel):
     notes: Optional[str] = None
     status: str = "Confirmed"
 
+    @model_validator(mode="after")
+    def validate_event_dates(self):
+        if self.event_end_date is not None and self.event_end_date < self.event_date:
+            raise ValueError("event_end_date must be on or after event_date")
+        return self
+
 
 class EventBookingUpdate(BaseModel):
     building_id: Optional[UUID] = None
@@ -144,6 +151,7 @@ class EventBookingUpdate(BaseModel):
     client_email: Optional[str] = None
     event_type: Optional[str] = None
     event_date: Optional[date] = None
+    event_end_date: Optional[date] = None
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     expected_guests: Optional[int] = Field(default=None, ge=1)

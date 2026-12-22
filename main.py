@@ -624,6 +624,8 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS booking_code VARCHAR(40);"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS event_title VARCHAR(200);"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS client_email VARCHAR(150);"))
+        conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS event_end_date DATE;"))
+        conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS days_count INTEGER DEFAULT 1;"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS start_time VARCHAR(10);"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS end_time VARCHAR(10);"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS expected_guests INTEGER DEFAULT 50;"))
