@@ -619,6 +619,7 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS catering_included BOOLEAN DEFAULT FALSE;"))
         conn.execute(sa.text("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS is_outdoor BOOLEAN DEFAULT FALSE;"))
         conn.execute(sa.text("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS parking_slots INTEGER;"))
+        conn.execute(sa.text("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS status VARCHAR(30) DEFAULT 'Available';"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS building_id UUID REFERENCES hotel_buildings(id) ON DELETE SET NULL;"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS booking_code VARCHAR(40);"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS event_title VARCHAR(200);"))

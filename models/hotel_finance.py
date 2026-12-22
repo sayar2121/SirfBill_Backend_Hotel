@@ -72,7 +72,35 @@ class HotelBanquetHall(Base):
     parking_slots = Column(Integer, nullable=True)
     description = Column(Text, nullable=True)
     is_active = Column(Boolean, default=True)
+    # Manual status override: "Available", "Maintenance", "Inactive"
+    # When set, this overrides computed status from bookings
+    status = Column(String(30), default="Available", index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+    @property
+    def current_status(self) -> str:
+        """
+        Computed live status based on bookings and manual override.
+        Priority: manual status override > booking-derived status.
+        Returns: "Available" | "Booked" | "Quoted" | "Maintenance" | "Inactive"
+        """
+        # Manual override takes precedence
+        if self.status in ("Maintenance", "Inactive"):
+            return self.status
+        if not self.is_active:
+            return "Inactive"
+        
+        # This will be computed in the query/serialization layer using bookings
+        # Default fallback
+        return "Available"
+
+    @property
+    def next_booking_date(self):
+        """
+        Returns the next booking date (date object) or None.
+        Computed in serialization layer from active bookings.
+        """
+        return None
 
 
 class HotelBanquetPackage(Base):

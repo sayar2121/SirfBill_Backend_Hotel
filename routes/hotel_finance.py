@@ -33,6 +33,7 @@ from schemas.hotel_finance import (
     JournalEntryCreate,
     BanquetHallCreate,
     BanquetHallUpdate,
+    BanquetHallStatusUpdate,
     BanquetPackageCreate,
     BanquetPackageUpdate,
     EventBookingCreate,
@@ -111,7 +112,21 @@ def get_trial_balance(property_id: UUID, db: Session = Depends(get_db), current_
 
 
 # --- 2. Banquets & Events (Module 09) ---
-def _serialize_hall(hall: HotelBanquetHall, building_name: Optional[str] = None) -> dict:
+def _serialize_hall(
+    hall: HotelBanquetHall,
+    building_name: Optional[str] = None,
+    current_status: Optional[str] = None,
+    next_booking_date: Optional[date] = None,
+) -> dict:
+    # Determine status: manual override > computed from bookings
+    # current_status passed in is the computed booking-derived status ("Available" | "Booked" | "Quoted")
+    # hall.status is the manual override ("Available" | "Maintenance" | "Inactive")
+    manual_status = hall.status or "Available"
+    if manual_status in ("Maintenance", "Inactive") or not hall.is_active:
+        final_status = manual_status if hall.is_active else "Inactive"
+    else:
+        final_status = current_status or "Available"
+
     return {
         "id": str(hall.id),
         "property_id": str(hall.property_id),
@@ -134,6 +149,9 @@ def _serialize_hall(hall: HotelBanquetHall, building_name: Optional[str] = None)
         "parking_slots": hall.parking_slots,
         "description": hall.description,
         "is_active": hall.is_active if hall.is_active is not None else True,
+        "status": final_status,  # "Available" | "Booked" | "Quoted" | "Maintenance" | "Inactive"
+        "manual_status": manual_status,  # The persisted manual override value
+        "next_booking_date": next_booking_date.isoformat() if next_booking_date else None,
         "created_at": hall.created_at.isoformat() if hall.created_at else None,
     }
 
@@ -282,9 +300,44 @@ def list_banquet_halls(
     if is_active is not None:
         q = q.filter(HotelBanquetHall.is_active == is_active)
     halls = q.order_by(HotelBanquetHall.name.asc()).all()
+    
+    # Compute status and next_booking_date for each hall from active bookings
+    hall_ids = [h.id for h in halls]
+    today = date.today()
+    
+    # Get all active (non-cancelled, non-completed) bookings for these halls from today onwards
+    bookings = db.query(HotelEventBooking).filter(
+        HotelEventBooking.hall_id.in_(hall_ids),
+        HotelEventBooking.event_date >= today,
+        HotelEventBooking.status.in_(["Enquiry", "Quoted", "Confirmed"]),
+    ).order_by(HotelEventBooking.event_date.asc()).all()
+    
+    # Group bookings by hall_id
+    from collections import defaultdict
+    bookings_by_hall = defaultdict(list)
+    for b in bookings:
+        bookings_by_hall[b.hall_id].append(b)
+    
     b_ids = {h.building_id for h in halls if h.building_id}
     b_map = {b.id: b.name for b in db.query(HotelBuilding).filter(HotelBuilding.id.in_(b_ids)).all()} if b_ids else {}
-    return [_serialize_hall(h, b_map.get(h.building_id)) for h in halls]
+    
+    result = []
+    for h in halls:
+        hall_bookings = bookings_by_hall.get(h.id, [])
+        # Determine computed status from bookings
+        computed_status = "Available"
+        next_bk_date = None
+        if hall_bookings:
+            # Earliest upcoming booking
+            earliest = hall_bookings[0]
+            next_bk_date = earliest.event_date
+            if earliest.status == "Confirmed":
+                computed_status = "Booked"
+            elif earliest.status in ("Enquiry", "Quoted"):
+                computed_status = "Quoted"
+        result.append(_serialize_hall(h, b_map.get(h.building_id), computed_status, next_bk_date))
+    
+    return result
 
 
 @router.get("/banquets/halls/available")
@@ -314,12 +367,31 @@ def list_available_banquet_halls(
         q = q.filter(~HotelBanquetHall.id.in_(booked_hall_ids))
 
     halls = q.order_by(HotelBanquetHall.name.asc()).all()
+    hall_ids = [h.id for h in halls]
+    
+    # Get next booking date for each hall (after the requested event_date)
+    next_bookings = db.query(HotelEventBooking).filter(
+        HotelEventBooking.hall_id.in_(hall_ids),
+        HotelEventBooking.event_date > event_date,
+        HotelEventBooking.status.in_(["Enquiry", "Quoted", "Confirmed"]),
+    ).order_by(HotelEventBooking.hall_id.asc(), HotelEventBooking.event_date.asc()).all()
+    
+    from collections import defaultdict
+    next_booking_by_hall = defaultdict(list)
+    for b in next_bookings:
+        next_booking_by_hall[b.hall_id].append(b)
+    
     b_ids = {h.building_id for h in halls if h.building_id}
     b_map = {b.id: b.name for b in db.query(HotelBuilding).filter(HotelBuilding.id.in_(b_ids)).all()} if b_ids else {}
 
     out = []
     for h in halls:
-        item = _serialize_hall(h, b_map.get(h.building_id))
+        # For available halls on the requested date, status is "Available"
+        # But we still show next_booking_date if there are future bookings
+        next_bks = next_booking_by_hall.get(h.id, [])
+        next_bk_date = next_bks[0].event_date if next_bks else None
+        
+        item = _serialize_hall(h, b_map.get(h.building_id), "Available", next_bk_date)
         pricing_map = h.pricing_by_event_type or {}
         if event_type and event_type in pricing_map and isinstance(pricing_map[event_type], dict):
             item["suggested_pricing"] = pricing_map[event_type]
@@ -361,6 +433,59 @@ def update_banquet_hall(
         b = db.query(HotelBuilding).filter(HotelBuilding.id == hall.building_id).first()
         b_name = b.name if b else None
     return _serialize_hall(hall, b_name)
+
+
+@router.patch("/banquets/halls/{hall_id}/status")
+def update_banquet_hall_status(
+    hall_id: UUID,
+    payload: BanquetHallStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Manually set a hall's status override.
+    Valid values: "Available", "Maintenance", "Inactive"
+    - "Available": Hall is available for booking (clears maintenance/inactive)
+    - "Maintenance": Hall is under maintenance, not bookable
+    - "Inactive": Hall is deactivated (same effect as is_active=False but preserved for audit)
+    
+    This overrides the computed status from bookings.
+    """
+    hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == hall_id).first()
+    if not hall:
+        raise HTTPException(status_code=404, detail="Banquet hall not found")
+    
+    hall.status = payload.status
+    # If setting to Inactive, also set is_active=False for consistency
+    if payload.status == "Inactive":
+        hall.is_active = False
+    elif payload.status == "Available":
+        hall.is_active = True
+    
+    db.commit()
+    db.refresh(hall)
+    b_name = None
+    if hall.building_id:
+        b = db.query(HotelBuilding).filter(HotelBuilding.id == hall.building_id).first()
+        b_name = b.name if b else None
+    # Recompute status from bookings for the response
+    today = date.today()
+    next_booking = db.query(HotelEventBooking).filter(
+        HotelEventBooking.hall_id == hall_id,
+        HotelEventBooking.event_date >= today,
+        HotelEventBooking.status.in_(["Enquiry", "Quoted", "Confirmed"]),
+    ).order_by(HotelEventBooking.event_date.asc()).first()
+    
+    computed_status = "Available"
+    next_bk_date = None
+    if next_booking:
+        next_bk_date = next_booking.event_date
+        if next_booking.status == "Confirmed":
+            computed_status = "Booked"
+        elif next_booking.status in ("Enquiry", "Quoted"):
+            computed_status = "Quoted"
+    
+    return _serialize_hall(hall, b_name, computed_status, next_bk_date)
 
 
 @router.delete("/banquets/halls/{hall_id}", status_code=status.HTTP_204_NO_CONTENT)

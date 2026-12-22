@@ -56,6 +56,7 @@ class BanquetHallCreate(BaseModel):
     parking_slots: Optional[int] = Field(default=None, ge=0)
     description: Optional[str] = None
     is_active: bool = True
+    status: str = Field(default="Available", pattern="^(Available|Maintenance|Inactive)$")
 
 
 class BanquetHallUpdate(BaseModel):
@@ -77,6 +78,11 @@ class BanquetHallUpdate(BaseModel):
     parking_slots: Optional[int] = Field(default=None, ge=0)
     description: Optional[str] = None
     is_active: Optional[bool] = None
+
+
+class BanquetHallStatusUpdate(BaseModel):
+    """Manual status override for a banquet hall."""
+    status: str = Field(..., pattern="^(Available|Maintenance|Inactive)$")
 
 
 class BanquetPackageCreate(BaseModel):
