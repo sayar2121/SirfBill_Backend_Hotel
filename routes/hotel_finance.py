@@ -1,10 +1,11 @@
+import os
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -122,6 +123,14 @@ def _serialize_hall(hall: HotelBanquetHall, building_name: Optional[str] = None)
         "base_rent": float(hall.base_rent or 0),
         "pricing_by_event_type": hall.pricing_by_event_type or {},
         "amenities": hall.amenities or [],
+        "photos": hall.photos or [],
+        "area_sqft": float(hall.area_sqft) if hall.area_sqft is not None else None,
+        "dimensions": hall.dimensions,
+        "theater_capacity": hall.theater_capacity,
+        "banquet_capacity": hall.banquet_capacity,
+        "catering_included": bool(hall.catering_included) if hall.catering_included is not None else False,
+        "is_outdoor": bool(hall.is_outdoor) if hall.is_outdoor is not None else False,
+        "parking_slots": hall.parking_slots,
         "description": hall.description,
         "is_active": hall.is_active if hall.is_active is not None else True,
         "created_at": hall.created_at.isoformat() if hall.created_at else None,
@@ -315,6 +324,69 @@ def delete_banquet_hall(hall_id: UUID, db: Session = Depends(get_db), current_us
     db.delete(hall)
     db.commit()
     return None
+
+
+@router.post("/banquets/halls/{hall_id}/photos")
+async def upload_banquet_hall_photos(
+    hall_id: UUID,
+    photos: list[UploadFile] = File(..., description="Hall photos (.jpg, .jpeg, .png, .webp)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == hall_id).first()
+    if not hall:
+        raise HTTPException(status_code=404, detail="Banquet hall not found")
+
+    upload_dir = os.path.join("uploads", "banquets", str(hall_id))
+    os.makedirs(upload_dir, exist_ok=True)
+    allowed_extensions = {".jpg", ".jpeg", ".png", ".webp"}
+    current_photos = list(hall.photos or [])
+
+    for file in photos:
+        if not file or not file.filename:
+            continue
+        ext = os.path.splitext(file.filename)[1].lower()
+        if ext not in allowed_extensions:
+            raise HTTPException(status_code=400, detail="Invalid file type. Allowed: .jpg, .jpeg, .png, .webp")
+        filename = f"hall_{uuid.uuid4().hex[:8]}{ext}"
+        file_path = os.path.join(upload_dir, filename)
+        content = await file.read()
+        with open(file_path, "wb") as f:
+            f.write(content)
+        current_photos.append(f"/uploads/banquets/{hall_id}/{filename}")
+
+    hall.photos = current_photos
+    db.commit()
+    db.refresh(hall)
+    b_name = db.query(HotelBuilding.name).filter(HotelBuilding.id == hall.building_id).scalar() if hall.building_id else None
+    return _serialize_hall(hall, b_name)
+
+
+@router.delete("/banquets/halls/{hall_id}/photos")
+def delete_banquet_hall_photo(
+    hall_id: UUID,
+    photo_url: str = Query(..., description="Exact photo URL to remove"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == hall_id).first()
+    if not hall:
+        raise HTTPException(status_code=404, detail="Banquet hall not found")
+
+    current_photos = list(hall.photos or [])
+    if photo_url not in current_photos:
+        raise HTTPException(status_code=404, detail="Photo not found on this hall")
+
+    current_photos.remove(photo_url)
+    hall.photos = current_photos
+    local_path = photo_url.lstrip("/")
+    if local_path.startswith("uploads/banquets/") and os.path.exists(local_path):
+        os.remove(local_path)
+
+    db.commit()
+    db.refresh(hall)
+    b_name = db.query(HotelBuilding.name).filter(HotelBuilding.id == hall.building_id).scalar() if hall.building_id else None
+    return _serialize_hall(hall, b_name)
 
 
 # --- Banquet Packages & Rentals CRUD ---

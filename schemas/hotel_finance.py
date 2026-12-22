@@ -46,6 +46,14 @@ class BanquetHallCreate(BaseModel):
     base_rent: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
     pricing_by_event_type: Dict[str, Any] = Field(default_factory=dict)
     amenities: List[str] = Field(default_factory=list)
+    photos: List[str] = Field(default_factory=list)
+    area_sqft: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    dimensions: Optional[str] = None
+    theater_capacity: Optional[int] = Field(default=None, ge=0)
+    banquet_capacity: Optional[int] = Field(default=None, ge=0)
+    catering_included: bool = False
+    is_outdoor: bool = False
+    parking_slots: Optional[int] = Field(default=None, ge=0)
     description: Optional[str] = None
     is_active: bool = True
 
@@ -59,6 +67,14 @@ class BanquetHallUpdate(BaseModel):
     base_rent: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
     pricing_by_event_type: Optional[Dict[str, Any]] = None
     amenities: Optional[List[str]] = None
+    photos: Optional[List[str]] = None
+    area_sqft: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    dimensions: Optional[str] = None
+    theater_capacity: Optional[int] = Field(default=None, ge=0)
+    banquet_capacity: Optional[int] = Field(default=None, ge=0)
+    catering_included: Optional[bool] = None
+    is_outdoor: Optional[bool] = None
+    parking_slots: Optional[int] = Field(default=None, ge=0)
     description: Optional[str] = None
     is_active: Optional[bool] = None
 
