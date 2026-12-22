@@ -1,23 +1,26 @@
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
 from models.database import get_db
 from models.user import User
-from models.hotel_property import HotelRoom
+from models.hotel_property import HotelBuilding, HotelRoom
 from models.hotel_reservation import HotelFolioItem
 from models.hotel_finance import (
     HotelChartOfAccounts,
     HotelJournalEntry,
     HotelJournalLine,
     HotelBanquetHall,
+    HotelBanquetPackage,
     HotelEventBooking,
+    HotelEventPayment,
     HotelInventoryItem,
     HotelStockLedger,
     HotelVendor,
@@ -27,7 +30,12 @@ from schemas.hotel_finance import (
     AccountCreate,
     JournalEntryCreate,
     BanquetHallCreate,
+    BanquetHallUpdate,
+    BanquetPackageCreate,
+    BanquetPackageUpdate,
     EventBookingCreate,
+    EventBookingUpdate,
+    EventPaymentRequest,
     InventoryItemCreate,
     StockMovementCreate,
     VendorCreate,
@@ -101,26 +109,524 @@ def get_trial_balance(property_id: UUID, db: Session = Depends(get_db), current_
 
 
 # --- 2. Banquets & Events (Module 09) ---
+def _serialize_hall(hall: HotelBanquetHall, building_name: Optional[str] = None) -> dict:
+    return {
+        "id": str(hall.id),
+        "property_id": str(hall.property_id),
+        "building_id": str(hall.building_id) if hall.building_id else None,
+        "building_name": building_name,
+        "name": hall.name,
+        "hall_type": hall.hall_type or "Banquet Hall",
+        "floor_number": hall.floor_number,
+        "capacity": hall.capacity,
+        "base_rent": float(hall.base_rent or 0),
+        "pricing_by_event_type": hall.pricing_by_event_type or {},
+        "amenities": hall.amenities or [],
+        "description": hall.description,
+        "is_active": hall.is_active if hall.is_active is not None else True,
+        "created_at": hall.created_at.isoformat() if hall.created_at else None,
+    }
+
+
+def _recalc_event_totals(booking: HotelEventBooking) -> None:
+    subtotal = (
+        Decimal(str(booking.hall_rent or 0))
+        + Decimal(str(booking.catering_amount or 0))
+        + Decimal(str(booking.decoration_amount or 0))
+        + Decimal(str(booking.additional_services or 0))
+    )
+    discount = Decimal(str(booking.discount_amount or 0))
+    tax = Decimal(str(booking.tax_amount or 0))
+    total = max(subtotal - discount + tax, Decimal("0.00"))
+    advance = Decimal(str(booking.advance_paid or 0))
+    balance = total - advance
+    booking.total_quotation = total
+    booking.balance_due = balance
+    if balance <= 0 and total > 0:
+        booking.payment_status = "Paid"
+    elif advance > 0:
+        booking.payment_status = "Partial"
+    else:
+        booking.payment_status = "Pending"
+
+
+def _serialize_event_booking(
+    booking: HotelEventBooking,
+    hall: Optional[HotelBanquetHall] = None,
+    building_name: Optional[str] = None,
+    payments: Optional[list] = None,
+) -> dict:
+    total = float(booking.total_quotation or 0)
+    advance = float(booking.advance_paid or 0)
+    balance = float(booking.balance_due) if booking.balance_due is not None else max(total - advance, 0.0)
+    data = {
+        "id": str(booking.id),
+        "property_id": str(booking.property_id),
+        "building_id": str(booking.building_id) if booking.building_id else (str(hall.building_id) if hall and hall.building_id else None),
+        "building_name": building_name,
+        "hall_id": str(booking.hall_id),
+        "hall_name": hall.name if hall else None,
+        "booking_code": booking.booking_code,
+        "event_title": booking.event_title or f"{booking.client_name} ({booking.event_type})",
+        "client_name": booking.client_name,
+        "client_phone": booking.client_phone,
+        "client_email": booking.client_email,
+        "event_type": booking.event_type,
+        "event_date": str(booking.event_date),
+        "start_time": booking.start_time,
+        "end_time": booking.end_time,
+        "expected_guests": booking.expected_guests or 50,
+        "hall_rent": float(booking.hall_rent or 0),
+        "catering_amount": float(booking.catering_amount or 0),
+        "decoration_amount": float(booking.decoration_amount or 0),
+        "additional_services": float(booking.additional_services or 0),
+        "discount_amount": float(booking.discount_amount or 0),
+        "tax_amount": float(booking.tax_amount or 0),
+        "total_quotation": total,
+        "advance_paid": advance,
+        "balance_due": balance,
+        "payment_status": booking.payment_status or "Pending",
+        "packages": booking.packages or [],
+        "notes": booking.notes,
+        "status": booking.status,
+        "created_at": booking.created_at.isoformat() if booking.created_at else None,
+        "updated_at": booking.updated_at.isoformat() if booking.updated_at else None,
+    }
+    if payments is not None:
+        data["payments"] = [
+            {
+                "id": str(p.id),
+                "amount": float(p.amount),
+                "mode": p.mode,
+                "reference_no": p.reference_no,
+                "paid_at": p.paid_at.isoformat() if p.paid_at else None,
+            }
+            for p in payments
+        ]
+    return data
+
+
+@router.get("/banquets/halls")
+def list_banquet_halls(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    is_active: Optional[bool] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = db.query(HotelBanquetHall).filter(HotelBanquetHall.property_id == property_id)
+    if building_id is not None:
+        q = q.filter(HotelBanquetHall.building_id == building_id)
+    if is_active is not None:
+        q = q.filter(HotelBanquetHall.is_active == is_active)
+    halls = q.order_by(HotelBanquetHall.name.asc()).all()
+    b_ids = {h.building_id for h in halls if h.building_id}
+    b_map = {b.id: b.name for b in db.query(HotelBuilding).filter(HotelBuilding.id.in_(b_ids)).all()} if b_ids else {}
+    return [_serialize_hall(h, b_map.get(h.building_id)) for h in halls]
+
+
+@router.get("/banquets/halls/available")
+def list_available_banquet_halls(
+    property_id: UUID,
+    event_date: date = Query(...),
+    building_id: Optional[UUID] = None,
+    event_type: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    booked_hall_ids = {
+        row[0]
+        for row in db.query(HotelEventBooking.hall_id).filter(
+            HotelEventBooking.property_id == property_id,
+            HotelEventBooking.event_date == event_date,
+            HotelEventBooking.status.in_(["Confirmed", "Completed"]),
+        ).all()
+    }
+    q = db.query(HotelBanquetHall).filter(
+        HotelBanquetHall.property_id == property_id,
+        HotelBanquetHall.is_active == True,
+    )
+    if building_id is not None:
+        q = q.filter(HotelBanquetHall.building_id == building_id)
+    if booked_hall_ids:
+        q = q.filter(~HotelBanquetHall.id.in_(booked_hall_ids))
+
+    halls = q.order_by(HotelBanquetHall.name.asc()).all()
+    b_ids = {h.building_id for h in halls if h.building_id}
+    b_map = {b.id: b.name for b in db.query(HotelBuilding).filter(HotelBuilding.id.in_(b_ids)).all()} if b_ids else {}
+
+    out = []
+    for h in halls:
+        item = _serialize_hall(h, b_map.get(h.building_id))
+        pricing_map = h.pricing_by_event_type or {}
+        if event_type and event_type in pricing_map and isinstance(pricing_map[event_type], dict):
+            item["suggested_pricing"] = pricing_map[event_type]
+        else:
+            item["suggested_pricing"] = {"hall_rent": float(h.base_rent or 0)}
+        out.append(item)
+    return out
+
+
 @router.post("/banquets/halls", status_code=status.HTTP_201_CREATED)
 def create_banquet_hall(payload: BanquetHallCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     hall = HotelBanquetHall(**payload.model_dump())
     db.add(hall)
     db.commit()
     db.refresh(hall)
-    return hall
+    b_name = None
+    if hall.building_id:
+        b = db.query(HotelBuilding).filter(HotelBuilding.id == hall.building_id).first()
+        b_name = b.name if b else None
+    return _serialize_hall(hall, b_name)
+
+
+@router.patch("/banquets/halls/{hall_id}")
+def update_banquet_hall(
+    hall_id: UUID,
+    payload: BanquetHallUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == hall_id).first()
+    if not hall:
+        raise HTTPException(status_code=404, detail="Banquet hall not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(hall, k, v)
+    db.commit()
+    db.refresh(hall)
+    b_name = None
+    if hall.building_id:
+        b = db.query(HotelBuilding).filter(HotelBuilding.id == hall.building_id).first()
+        b_name = b.name if b else None
+    return _serialize_hall(hall, b_name)
+
+
+@router.delete("/banquets/halls/{hall_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_banquet_hall(hall_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == hall_id).first()
+    if not hall:
+        raise HTTPException(status_code=404, detail="Banquet hall not found")
+    active_bookings = db.query(HotelEventBooking).filter(
+        HotelEventBooking.hall_id == hall_id,
+        HotelEventBooking.status.in_(["Confirmed", "Enquiry", "Quoted"]),
+    ).count()
+    if active_bookings > 0:
+        raise HTTPException(status_code=400, detail=f"Cannot delete hall with {active_bookings} active/upcoming booking(s)")
+    db.delete(hall)
+    db.commit()
+    return None
+
+
+# --- Banquet Packages & Rentals CRUD ---
+@router.get("/banquets/packages")
+def list_banquet_packages(
+    property_id: UUID,
+    category: Optional[str] = None,
+    event_type: Optional[str] = None,
+    is_active: Optional[bool] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = db.query(HotelBanquetPackage).filter(HotelBanquetPackage.property_id == property_id)
+    if category:
+        q = q.filter(func.lower(HotelBanquetPackage.category) == category.strip().lower())
+    if event_type:
+        q = q.filter(or_(HotelBanquetPackage.event_type == event_type, HotelBanquetPackage.event_type.is_(None)))
+    if is_active is not None:
+        q = q.filter(HotelBanquetPackage.is_active == is_active)
+    return q.order_by(HotelBanquetPackage.category.asc(), HotelBanquetPackage.name.asc()).all()
+
+
+@router.post("/banquets/packages", status_code=status.HTTP_201_CREATED)
+def create_banquet_package(payload: BanquetPackageCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    pkg = HotelBanquetPackage(**payload.model_dump())
+    db.add(pkg)
+    db.commit()
+    db.refresh(pkg)
+    return pkg
+
+
+@router.patch("/banquets/packages/{package_id}")
+def update_banquet_package(
+    package_id: UUID,
+    payload: BanquetPackageUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    pkg = db.query(HotelBanquetPackage).filter(HotelBanquetPackage.id == package_id).first()
+    if not pkg:
+        raise HTTPException(status_code=404, detail="Banquet package not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(pkg, k, v)
+    db.commit()
+    db.refresh(pkg)
+    return pkg
+
+
+@router.delete("/banquets/packages/{package_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_banquet_package(package_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    pkg = db.query(HotelBanquetPackage).filter(HotelBanquetPackage.id == package_id).first()
+    if not pkg:
+        raise HTTPException(status_code=404, detail="Banquet package not found")
+    db.delete(pkg)
+    db.commit()
+    return None
+
+
+# --- Event Bookings KPIs, CRUD & Settlement ---
+@router.get("/banquets/stats")
+def get_banquet_stats(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    halls_q = db.query(HotelBanquetHall).filter(HotelBanquetHall.property_id == property_id, HotelBanquetHall.is_active == True)
+    bookings_q = db.query(HotelEventBooking).filter(HotelEventBooking.property_id == property_id)
+    if building_id is not None:
+        halls_q = halls_q.filter(HotelBanquetHall.building_id == building_id)
+        bookings_q = bookings_q.filter(HotelEventBooking.building_id == building_id)
+
+    total_halls = halls_q.count()
+    upcoming_events = bookings_q.filter(
+        HotelEventBooking.event_date >= date.today(),
+        HotelEventBooking.status.notin_(["Cancelled", "Completed"]),
+    ).count()
+    advance_collected = bookings_q.filter(HotelEventBooking.status != "Cancelled").with_entities(
+        func.coalesce(func.sum(HotelEventBooking.advance_paid), 0)
+    ).scalar() or 0
+    pending_settlement = bookings_q.filter(HotelEventBooking.status.notin_(["Cancelled"])).with_entities(
+        func.coalesce(func.sum(HotelEventBooking.balance_due), 0)
+    ).scalar() or 0
+
+    return {
+        "total_halls": int(total_halls),
+        "upcoming_events": int(upcoming_events),
+        "advance_collected": float(advance_collected),
+        "pending_settlement": float(max(Decimal(str(pending_settlement)), Decimal("0.00"))),
+    }
+
+
+@router.get("/banquets/bookings")
+def list_event_bookings(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    hall_id: Optional[UUID] = None,
+    event_type: Optional[str] = None,
+    status_filter: Optional[str] = Query(None, alias="status"),
+    q: Optional[str] = None,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    query = db.query(HotelEventBooking).filter(HotelEventBooking.property_id == property_id)
+    if building_id is not None:
+        query = query.filter(HotelEventBooking.building_id == building_id)
+    if hall_id is not None:
+        query = query.filter(HotelEventBooking.hall_id == hall_id)
+    if event_type and event_type.strip().lower() != "all":
+        query = query.filter(func.lower(HotelEventBooking.event_type) == event_type.strip().lower())
+    if status_filter:
+        query = query.filter(HotelEventBooking.status == status_filter)
+    if start_date:
+        query = query.filter(HotelEventBooking.event_date >= start_date)
+    if end_date:
+        query = query.filter(HotelEventBooking.event_date <= end_date)
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+        query = query.filter(
+            or_(
+                HotelEventBooking.booking_code.ilike(term),
+                HotelEventBooking.event_title.ilike(term),
+                HotelEventBooking.client_name.ilike(term),
+                HotelEventBooking.client_phone.ilike(term),
+            )
+        )
+
+    total = query.count()
+    rows = query.order_by(HotelEventBooking.event_date.desc(), HotelEventBooking.created_at.desc()).offset(offset).limit(limit).all()
+
+    hall_ids = {r.hall_id for r in rows}
+    halls_map = {h.id: h for h in db.query(HotelBanquetHall).filter(HotelBanquetHall.id.in_(hall_ids)).all()} if hall_ids else {}
+    b_ids = {r.building_id for r in rows if r.building_id} | {h.building_id for h in halls_map.values() if h.building_id}
+    b_map = {b.id: b.name for b in db.query(HotelBuilding).filter(HotelBuilding.id.in_(b_ids)).all()} if b_ids else {}
+
+    return {
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "bookings": [
+            _serialize_event_booking(
+                r,
+                hall=halls_map.get(r.hall_id),
+                building_name=b_map.get(r.building_id or (halls_map[r.hall_id].building_id if r.hall_id in halls_map else None)),
+            )
+            for r in rows
+        ],
+    }
+
+
+@router.get("/banquets/bookings/{booking_id}")
+def get_event_booking(booking_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    booking = db.query(HotelEventBooking).filter(HotelEventBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Event booking not found")
+    hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == booking.hall_id).first()
+    b_id = booking.building_id or (hall.building_id if hall else None)
+    b_name = db.query(HotelBuilding.name).filter(HotelBuilding.id == b_id).scalar() if b_id else None
+    payments = db.query(HotelEventPayment).filter(HotelEventPayment.booking_id == booking.id).order_by(HotelEventPayment.paid_at.asc()).all()
+    return _serialize_event_booking(booking, hall=hall, building_name=b_name, payments=payments)
 
 
 @router.post("/banquets/bookings", status_code=status.HTTP_201_CREATED)
 def create_event_booking(payload: EventBookingCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    total = payload.hall_rent + payload.catering_amount + payload.decoration_amount + payload.additional_services
+    hall = db.query(HotelBanquetHall).filter(
+        HotelBanquetHall.id == payload.hall_id,
+        HotelBanquetHall.property_id == payload.property_id,
+    ).first()
+    if not hall:
+        raise HTTPException(status_code=404, detail="Banquet hall not found for this property")
+
+    if payload.status == "Confirmed":
+        clash = db.query(HotelEventBooking).filter(
+            HotelEventBooking.hall_id == payload.hall_id,
+            HotelEventBooking.event_date == payload.event_date,
+            HotelEventBooking.status == "Confirmed",
+        ).first()
+        if clash:
+            raise HTTPException(status_code=409, detail=f"Hall '{hall.name}' is already booked on {payload.event_date}")
+
+    hall_rent = payload.hall_rent
+    if hall_rent is None:
+        pricing_map = hall.pricing_by_event_type or {}
+        type_cfg = pricing_map.get(payload.event_type) if isinstance(pricing_map, dict) else None
+        if isinstance(type_cfg, dict) and type_cfg.get("hall_rent") is not None:
+            hall_rent = Decimal(str(type_cfg["hall_rent"]))
+        else:
+            hall_rent = Decimal(str(hall.base_rent or 0))
+
+    data = payload.model_dump(exclude={"payment_mode", "hall_rent"})
+    if not data.get("building_id") and hall.building_id:
+        data["building_id"] = hall.building_id
+
     booking = HotelEventBooking(
-        **payload.model_dump(),
-        total_quotation=total,
+        **data,
+        booking_code=f"EVT-{uuid.uuid4().hex[:6].upper()}",
+        hall_rent=hall_rent,
     )
+    _recalc_event_totals(booking)
     db.add(booking)
+    db.flush()
+
+    if payload.advance_paid > 0:
+        db.add(HotelEventPayment(
+            booking_id=booking.id,
+            amount=payload.advance_paid,
+            mode=payload.payment_mode,
+            cashier_id=current_user.id,
+        ))
+
     db.commit()
     db.refresh(booking)
-    return booking
+    b_name = db.query(HotelBuilding.name).filter(HotelBuilding.id == booking.building_id).scalar() if booking.building_id else None
+    payments = db.query(HotelEventPayment).filter(HotelEventPayment.booking_id == booking.id).order_by(HotelEventPayment.paid_at.asc()).all()
+    return _serialize_event_booking(booking, hall=hall, building_name=b_name, payments=payments)
+
+
+@router.patch("/banquets/bookings/{booking_id}")
+def update_event_booking(
+    booking_id: UUID,
+    payload: EventBookingUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    booking = db.query(HotelEventBooking).filter(HotelEventBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Event booking not found")
+
+    updates = payload.model_dump(exclude_unset=True)
+    new_hall_id = updates.get("hall_id", booking.hall_id)
+    new_date = updates.get("event_date", booking.event_date)
+    new_status = updates.get("status", booking.status)
+    if new_status == "Confirmed":
+        clash = db.query(HotelEventBooking).filter(
+            HotelEventBooking.id != booking.id,
+            HotelEventBooking.hall_id == new_hall_id,
+            HotelEventBooking.event_date == new_date,
+            HotelEventBooking.status == "Confirmed",
+        ).first()
+        if clash:
+            raise HTTPException(status_code=409, detail=f"Selected hall is already booked on {new_date}")
+
+    for k, v in updates.items():
+        setattr(booking, k, v)
+    _recalc_event_totals(booking)
+    db.commit()
+    db.refresh(booking)
+    hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == booking.hall_id).first()
+    b_name = db.query(HotelBuilding.name).filter(HotelBuilding.id == booking.building_id).scalar() if booking.building_id else None
+    payments = db.query(HotelEventPayment).filter(HotelEventPayment.booking_id == booking.id).order_by(HotelEventPayment.paid_at.asc()).all()
+    return _serialize_event_booking(booking, hall=hall, building_name=b_name, payments=payments)
+
+
+@router.post("/banquets/bookings/{booking_id}/collect-payment")
+def collect_event_payment(
+    booking_id: UUID,
+    payload: EventPaymentRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    booking = db.query(HotelEventBooking).filter(HotelEventBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Event booking not found")
+    if booking.status == "Cancelled":
+        raise HTTPException(status_code=400, detail="Cannot collect payment for a cancelled event")
+
+    db.add(HotelEventPayment(
+        booking_id=booking.id,
+        amount=payload.amount,
+        mode=payload.mode,
+        reference_no=payload.reference_no,
+        cashier_id=current_user.id,
+    ))
+    booking.advance_paid = Decimal(str(booking.advance_paid or 0)) + payload.amount
+    _recalc_event_totals(booking)
+    if payload.settle_and_complete and Decimal(str(booking.balance_due or 0)) <= 0:
+        booking.status = "Completed"
+
+    db.commit()
+    db.refresh(booking)
+    hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == booking.hall_id).first()
+    b_name = db.query(HotelBuilding.name).filter(HotelBuilding.id == booking.building_id).scalar() if booking.building_id else None
+    payments = db.query(HotelEventPayment).filter(HotelEventPayment.booking_id == booking.id).order_by(HotelEventPayment.paid_at.asc()).all()
+    return _serialize_event_booking(booking, hall=hall, building_name=b_name, payments=payments)
+
+
+@router.patch("/banquets/bookings/{booking_id}/cancel")
+def cancel_event_booking(booking_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    booking = db.query(HotelEventBooking).filter(HotelEventBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Event booking not found")
+    if booking.status == "Completed":
+        raise HTTPException(status_code=400, detail="Cannot cancel a completed event")
+    booking.status = "Cancelled"
+    db.commit()
+    return {"status": "Cancelled", "id": str(booking.id)}
+
+
+@router.delete("/banquets/bookings/{booking_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_event_booking(booking_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    booking = db.query(HotelEventBooking).filter(HotelEventBooking.id == booking_id).first()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Event booking not found")
+    if booking.status == "Completed":
+        raise HTTPException(status_code=400, detail="Cannot delete a completed event")
+    db.delete(booking)
+    db.commit()
+    return None
 
 
 # --- 3. Inventory & Purchase (Modules 10, 11) ---

@@ -54,10 +54,40 @@ class HotelBanquetHall(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String(150), nullable=False)
+    hall_type = Column(String(60), default="Banquet Hall")  # Banquet Hall, Conference Room, Lawn & Hall, Boardroom
+    floor_number = Column(Integer, nullable=True)
     capacity = Column(Integer, nullable=False, default=100)
     base_rent = Column(Numeric(12, 2), default=0)
+    pricing_by_event_type = Column(JSONB, default=dict)  # e.g. {"Wedding": {"hall_rent": 80000, "per_plate": 1200}, ...}
     amenities = Column(JSONB, default=list)
+    photos = Column(JSONB, default=list)
+    area_sqft = Column(Numeric(10, 2), nullable=True)
+    dimensions = Column(String(100), nullable=True)
+    theater_capacity = Column(Integer, nullable=True)
+    banquet_capacity = Column(Integer, nullable=True)
+    catering_included = Column(Boolean, default=False)
+    is_outdoor = Column(Boolean, default=False)
+    parking_slots = Column(Integer, nullable=True)
+    description = Column(Text, nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class HotelBanquetPackage(Base):
+    __tablename__ = "hotel_banquet_packages"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True, index=True)
+    name = Column(String(150), nullable=False)
+    category = Column(String(50), default="Catering")  # Catering, Decoration, Rental, AV, Additional
+    event_type = Column(String(50), nullable=True)  # Optional: Wedding, Corporate, Birthday, or null for all
+    price = Column(Numeric(12, 2), nullable=False, default=0)
+    unit = Column(String(30), default="flat")  # flat, per_plate, per_day, per_hour
+    description = Column(Text, nullable=True)
+    is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -66,19 +96,45 @@ class HotelEventBooking(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True, index=True)
     hall_id = Column(UUID(as_uuid=True), ForeignKey("hotel_banquet_halls.id", ondelete="RESTRICT"), nullable=False, index=True)
+    booking_code = Column(String(40), unique=True, nullable=True, index=True)
+    event_title = Column(String(200), nullable=True)
     client_name = Column(String(150), nullable=False)
     client_phone = Column(String(30), nullable=False)
-    event_type = Column(String(50), nullable=False)  # Wedding, Corporate, Birthday
+    client_email = Column(String(150), nullable=True)
+    event_type = Column(String(50), nullable=False)  # Wedding, Corporate, Birthday, etc.
     event_date = Column(Date, nullable=False, index=True)
+    start_time = Column(String(10), nullable=True)
+    end_time = Column(String(10), nullable=True)
+    expected_guests = Column(Integer, default=50)
     hall_rent = Column(Numeric(12, 2), default=0)
     catering_amount = Column(Numeric(12, 2), default=0)
     decoration_amount = Column(Numeric(12, 2), default=0)
     additional_services = Column(Numeric(12, 2), default=0)
+    discount_amount = Column(Numeric(12, 2), default=0)
+    tax_amount = Column(Numeric(12, 2), default=0)
     total_quotation = Column(Numeric(14, 2), default=0)
     advance_paid = Column(Numeric(14, 2), default=0)
+    balance_due = Column(Numeric(14, 2), default=0)
+    payment_status = Column(String(30), default="Pending")  # Pending, Partial, Paid
+    packages = Column(JSONB, default=list)
+    notes = Column(Text, nullable=True)
     status = Column(String(30), default="Confirmed")  # Enquiry, Quoted, Confirmed, Completed, Cancelled
     created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class HotelEventPayment(Base):
+    __tablename__ = "hotel_event_payments"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    booking_id = Column(UUID(as_uuid=True), ForeignKey("hotel_event_bookings.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount = Column(Numeric(14, 2), nullable=False)
+    mode = Column(String(30), default="Cash")
+    reference_no = Column(String(100), nullable=True)
+    cashier_id = Column(UUID(as_uuid=True), nullable=True)
+    paid_at = Column(DateTime, default=datetime.utcnow)
 
 
 # --- Modules 10 & 11: Inventory & Purchase ---
