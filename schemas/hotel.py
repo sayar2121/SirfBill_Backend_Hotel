@@ -567,6 +567,7 @@ class CheckInRequest(BaseModel):
     accompanying_guests: List[Dict[str, Any]] = Field(default_factory=list)
     deposit_amount: Decimal = Decimal("0.00")
     payment_mode: str = "Cash"
+    early_check_in_fee: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
 
 
 class RoomTransferRequest(BaseModel):

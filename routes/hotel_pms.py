@@ -2844,6 +2844,18 @@ def check_in_guest(reservation_id: UUID, payload: CheckInRequest, db: Session = 
         res.rooms[0].room_id = room.id
         res.rooms[0].accompanying_guests = payload.accompanying_guests
 
+    if payload.early_check_in_fee > 0 and res.folio:
+        db.add(HotelFolioItem(
+            folio_id=res.folio.id,
+            source_module="Room",
+            reference_id=f"ECI-{uuid.uuid4().hex[:6]}",
+            description="Early check-in fee",
+            amount=payload.early_check_in_fee,
+            posted_by=current_user.id,
+        ))
+        res.folio.total_charges = Decimal(str(res.folio.total_charges or 0)) + payload.early_check_in_fee
+        res.folio.balance_due = res.folio.total_charges + Decimal(str(res.folio.total_taxes or 0)) - Decimal(str(res.folio.total_payments or 0))
+
     if payload.deposit_amount > 0 and res.folio:
         db.add(HotelPayment(
             folio_id=res.folio.id,
@@ -2855,9 +2867,17 @@ def check_in_guest(reservation_id: UUID, payload: CheckInRequest, db: Session = 
         res.folio.balance_due = res.folio.total_charges + res.folio.total_taxes - res.folio.total_payments
 
     res.status = "CheckedIn"
+    res.actual_check_in_at = datetime.utcnow()
     room.status = "Occupied"
     db.commit()
-    return {"status": "CheckedIn", "room_number": room.room_number, "folio_id": res.folio.id if res.folio else None}
+    return {
+        "status": "CheckedIn",
+        "room_number": room.room_number,
+        "folio_id": res.folio.id if res.folio else None,
+        "actual_check_in_at": res.actual_check_in_at.isoformat(),
+        "early_check_in_fee": float(payload.early_check_in_fee),
+        "balance_due": float(res.folio.balance_due) if res.folio else 0.0,
+    }
 
 
 @router.post("/reservations/{reservation_id}/transfer-room")

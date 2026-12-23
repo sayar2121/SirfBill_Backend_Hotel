@@ -924,13 +924,16 @@ def create_front_desk_booking(
     """One-step front-desk reservation + advance payment + optional check-in + PDF receipt."""
     _validate_guest_and_property(db, payload.property_id, payload.guest_id, current_user)
 
+    # Guard: post-dated bookings (check_in_date > today) cannot be checked in immediately
+    effective_check_in_now = bool(payload.check_in_now) and payload.check_in_date <= date.today()
+
     # Validate selected rooms are free for the date range
     selected_room_ids = [r.room_id for r in payload.rooms if r.room_id is not None]
     if selected_room_ids:
         rooms_db = db.query(HotelRoom).filter(HotelRoom.id.in_(selected_room_ids)).with_for_update().all()
         if len(rooms_db) != len(set(selected_room_ids)):
             raise HTTPException(status_code=404, detail="One or more selected rooms not found")
-        if payload.check_in_now:
+        if effective_check_in_now:
             for rm in rooms_db:
                 if rm.status not in ("Available", "Reserved", "Clean", "Inspected"):
                     raise HTTPException(status_code=409, detail=f"Room {rm.room_number} is not available for check-in")
@@ -962,7 +965,7 @@ def create_front_desk_booking(
 
     balance_due = total_room_charge - payload.advance_amount
     payment_status = "Paid" if balance_due <= 0 else ("Partial" if payload.advance_amount > 0 else "Pending")
-    res_status = "CheckedIn" if payload.check_in_now else payload.status
+    res_status = "CheckedIn" if effective_check_in_now else ("Confirmed" if payload.check_in_date > date.today() and payload.status == "CheckedIn" else payload.status)
 
     res = HotelReservation(
         property_id=payload.property_id,
@@ -981,6 +984,7 @@ def create_front_desk_booking(
         total_estimated_charges=total_room_charge,
         payment_status=payment_status,
         confirmed_at=datetime.utcnow() if res_status in ("Confirmed", "CheckedIn") else None,
+        actual_check_in_at=datetime.utcnow() if effective_check_in_now else None,
     )
     db.add(res)
     db.flush()
@@ -1001,7 +1005,7 @@ def create_front_desk_booking(
             pricing_rule_name=res_info["pricing_rule_name"],
             pricing_adjustment_amount=res_info["pricing_adjustment_amount"],
         ))
-        if payload.check_in_now and r.room_id:
+        if effective_check_in_now and r.room_id:
             rm = db.query(HotelRoom).filter(HotelRoom.id == r.room_id).first()
             if rm:
                 rm.status = "Occupied"

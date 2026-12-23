@@ -72,6 +72,7 @@ class HotelReservation(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     confirmed_at = Column(DateTime, nullable=True)
+    actual_check_in_at = Column(DateTime, nullable=True)
     actual_check_out_at = Column(DateTime, nullable=True)
     
     # Relationships
