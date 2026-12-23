@@ -14,6 +14,7 @@ from models.user import User
 from models.hotel_property import HotelProperty, HotelRoom, HotelRoomCategory
 from utils.hotel_receipt_pdf import generate_reservation_receipt_pdf
 from utils.hotel_pricing_helper import calculate_effective_rate, resolve_room_pricing
+from utils.hotel_room_helper import mark_room_reserved_if_clean
 from models.hotel_guest import HotelGuest
 from models.hotel_reservation import (
     HotelReservation,
@@ -138,6 +139,9 @@ def _create_reservation_and_folio(
             pricing_adjustment_amount=resolved["pricing_adjustment_amount"],
         )
         db.add(rr)
+        if item.room_id and res.status in ("Confirmed", "Tentative"):
+            rm = db.query(HotelRoom).filter(HotelRoom.id == item.room_id).first()
+            mark_room_reserved_if_clean(rm)
         if not item.is_complimentary:
             total_room_charge += max((nightly_rate - item.discount_amount), Decimal("0.00")) * nights
 
@@ -1005,10 +1009,13 @@ def create_front_desk_booking(
             pricing_rule_name=res_info["pricing_rule_name"],
             pricing_adjustment_amount=res_info["pricing_adjustment_amount"],
         ))
-        if effective_check_in_now and r.room_id:
+        if r.room_id:
             rm = db.query(HotelRoom).filter(HotelRoom.id == r.room_id).first()
-            if rm:
-                rm.status = "Occupied"
+            if effective_check_in_now:
+                if rm:
+                    rm.status = "Occupied"
+            elif res_status in ("Confirmed", "Tentative"):
+                mark_room_reserved_if_clean(rm)
 
     folio = HotelFolio(
         property_id=payload.property_id,

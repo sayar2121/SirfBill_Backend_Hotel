@@ -1,10 +1,11 @@
-from typing import Dict, List
+from typing import Dict, List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
 from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
+from utils.hotel_room_helper import get_room_reservation_flags_map
 from models.database import get_db
 from models.user import User
 from models.hotel_property import HotelRoom
@@ -63,6 +64,36 @@ async def hotel_realtime_ws(websocket: WebSocket, property_id: str):
 
 
 # --- 1. Housekeeping ---
+@router.get("/housekeeping/rooms")
+def list_housekeeping_rooms(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List rooms for housekeeping with status, is_reserved, and next_reservation_date."""
+    q = db.query(HotelRoom).filter(HotelRoom.property_id == property_id, HotelRoom.is_active == True)
+    if building_id is not None:
+        q = q.filter(HotelRoom.building_id == building_id)
+    rooms = q.order_by(HotelRoom.floor_number, HotelRoom.room_number).all()
+    room_flags = get_room_reservation_flags_map(db, [r.id for r in rooms])
+    return [
+        {
+            "id": str(r.id),
+            "property_id": str(r.property_id) if r.property_id else None,
+            "building_id": str(r.building_id) if r.building_id else None,
+            "floor_id": str(r.floor_id) if r.floor_id else None,
+            "floor_number": r.floor_number,
+            "category_id": str(r.category_id),
+            "room_number": r.room_number,
+            "bed_config": r.bed_config,
+            "status": r.status,
+            "is_active": r.is_active,
+            "is_reserved": room_flags.get(r.id, {}).get("is_reserved", False),
+            "next_reservation_date": room_flags.get(r.id, {}).get("next_reservation_date"),
+        }
+        for r in rooms
+    ]
 @router.post("/housekeeping/tasks", status_code=status.HTTP_201_CREATED)
 def create_housekeeping_task(
     payload: HousekeepingTaskCreate,

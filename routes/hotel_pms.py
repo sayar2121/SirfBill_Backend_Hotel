@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from dependencies import get_current_user
 from utils.timezone import get_current_time
 from utils.hotel_pricing_helper import calculate_effective_rate, record_pricing_history, resolve_room_pricing
+from utils.hotel_room_helper import get_room_reservation_flags_map, mark_room_reserved_if_clean
 from models.database import get_db
 from models.user import User
 from models.hotel_property import (
@@ -1591,8 +1592,10 @@ def get_property_full_details(property_id: UUID, db: Session = Depends(get_db), 
 
     # Get all rooms for this property (since DB doesn't have building_id in hotel_rooms)
     rooms = db.query(HotelRoom).filter(HotelRoom.property_id == property_id).all()
+    room_flags = get_room_reservation_flags_map(db, [r.id for r in rooms])
     rooms_data = []
     for r in rooms:
+        rf = room_flags.get(r.id, {"is_reserved": False, "next_reservation_date": None})
         rooms_data.append({
             "id": r.id,
             "room_number": r.room_number,
@@ -1601,6 +1604,8 @@ def get_property_full_details(property_id: UUID, db: Session = Depends(get_db), 
             "bed_config": r.bed_config,
             "status": r.status,
             "is_active": r.is_active,
+            "is_reserved": rf["is_reserved"],
+            "next_reservation_date": rf["next_reservation_date"],
         })
 
     return {
@@ -1792,20 +1797,29 @@ def get_building_floors_with_rooms(
         HotelFloor.building_id == building_id,
         HotelFloor.tenant_id == current_user.tenant_id
     ).order_by(HotelFloor.floor_number).all()
-    
+
+    all_building_rooms = db.query(HotelRoom).filter(HotelRoom.floor_id.in_([f.id for f in floors])).all() if floors else []
+    room_flags = get_room_reservation_flags_map(db, [rm.id for rm in all_building_rooms])
+    rooms_by_floor = {}
+    for rm in all_building_rooms:
+        rooms_by_floor.setdefault(rm.floor_id, []).append(rm)
+
     result = []
     for floor in floors:
-        rooms_count = db.query(HotelRoom).filter(HotelRoom.floor_id == floor.id).count()
-        rooms = db.query(HotelRoom).filter(HotelRoom.floor_id == floor.id).all()
-        
+        rooms = rooms_by_floor.get(floor.id, [])
+        rooms_count = len(rooms)
+
         room_list = []
         for room in rooms:
+            rf = room_flags.get(room.id, {"is_reserved": False, "next_reservation_date": None})
             room_list.append({
                 "id": room.id,
                 "room_number": room.room_number,
                 "category_id": room.category_id,
                 "status": room.status,
                 "is_active": room.is_active,
+                "is_reserved": rf["is_reserved"],
+                "next_reservation_date": rf["next_reservation_date"],
                 "bed_config": room.bed_config,
                 "floor_number": room.floor_number,
                 "amenities": room.amenities or [],
@@ -2630,6 +2644,9 @@ def create_reservation(payload: ReservationCreate, db: Session = Depends(get_db)
             pricing_adjustment_amount=resolved["pricing_adjustment_amount"],
         )
         db.add(rr)
+        if r.room_id and res.status in ("Confirmed", "Tentative"):
+            rm = db.query(HotelRoom).filter(HotelRoom.id == r.room_id).first()
+            mark_room_reserved_if_clean(rm)
         if not r.is_complimentary:
             total_room_charge += max((rate - r.discount_amount), Decimal("0.00")) * nights
 
@@ -2753,6 +2770,7 @@ def get_reservation_calendar(
         rm.id: rm for rm in db.query(HotelRoom).filter(HotelRoom.id.in_(assigned_room_ids)).all()
     } if assigned_room_ids else {}
 
+    cal_room_flags = get_room_reservation_flags_map(db, [room.id for room in rooms])
     rooms_data = [
         {
             "id": str(room.id),
@@ -2766,6 +2784,8 @@ def get_reservation_calendar(
             "bed_config": room.bed_config,
             "status": room.status,
             "is_active": room.is_active,
+            "is_reserved": cal_room_flags.get(room.id, {}).get("is_reserved", False),
+            "next_reservation_date": cal_room_flags.get(room.id, {}).get("next_reservation_date"),
             "amenities": room.amenities or [],
             "photos": room.photos or [],
             "created_at": room.created_at.isoformat() if room.created_at else None,
