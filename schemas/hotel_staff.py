@@ -1,6 +1,6 @@
 from datetime import date
 from decimal import Decimal
-from typing import Optional, List
+from typing import Literal, Optional, List
 from uuid import UUID
 from pydantic import BaseModel, Field
 
@@ -9,6 +9,7 @@ class StaffMemberCreate(BaseModel):
     property_id: UUID
     building_id: Optional[UUID] = None
     full_name: str
+    gender: Optional[Literal["Male", "Female", "Other"]] = "Male"
     phone: str
     email: Optional[str] = None
     department: str
@@ -32,6 +33,7 @@ class StaffMemberCreate(BaseModel):
 class StaffMemberUpdate(BaseModel):
     building_id: Optional[UUID] = None
     full_name: Optional[str] = None
+    gender: Optional[Literal["Male", "Female", "Other"]] = None
     phone: Optional[str] = None
     email: Optional[str] = None
     department: Optional[str] = None

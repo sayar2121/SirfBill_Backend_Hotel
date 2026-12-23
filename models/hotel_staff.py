@@ -15,6 +15,7 @@ class HotelStaffMember(Base):
     building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True, index=True)
     employee_code = Column(String(40), unique=True, nullable=False, index=True)
     full_name = Column(String(150), nullable=False)
+    gender = Column(String(20), default="Male", nullable=True)
     phone = Column(String(30), nullable=False)
     email = Column(String(150), nullable=True)
     department = Column(String(60), nullable=False, index=True)
