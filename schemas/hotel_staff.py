@@ -24,6 +24,8 @@ class StaffMemberCreate(BaseModel):
     work_status: str = "Free"
     current_assignment_type: Optional[str] = None
     current_assignment_label: Optional[str] = None
+    rating: Optional[float] = Field(default=None, ge=0.0, le=5.0)
+    performance_notes: Optional[str] = None
     is_active: bool = True
 
 
@@ -45,6 +47,8 @@ class StaffMemberUpdate(BaseModel):
     work_status: Optional[str] = None
     current_assignment_type: Optional[str] = None
     current_assignment_label: Optional[str] = None
+    rating: Optional[float] = Field(default=None, ge=0.0, le=5.0)
+    performance_notes: Optional[str] = None
     is_active: Optional[bool] = None
 
 

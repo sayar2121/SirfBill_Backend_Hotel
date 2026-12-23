@@ -668,6 +668,8 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS work_status VARCHAR(30) DEFAULT 'Free';"))
         conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS current_assignment_type VARCHAR(30);"))
         conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS current_assignment_label VARCHAR(150);"))
+        conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS rating NUMERIC(3, 2);"))
+        conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS performance_notes TEXT;"))
 
 except Exception as e:
     print(f"Schema startup migration note: {e}")

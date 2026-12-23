@@ -30,6 +30,8 @@ class HotelStaffMember(Base):
     work_status = Column(String(30), default="Free", nullable=False)
     current_assignment_type = Column(String(30), nullable=True)
     current_assignment_label = Column(String(150), nullable=True)
+    rating = Column(Numeric(3, 2), nullable=True)
+    performance_notes = Column(Text, nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

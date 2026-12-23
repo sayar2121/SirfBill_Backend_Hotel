@@ -6,7 +6,7 @@ from typing import Optional, List
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile, status, Query
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
@@ -84,6 +84,9 @@ def _log_staff_activity(db: Session, property_id: UUID, action: str, module: str
 def list_hr_staff(
     property_id: UUID,
     department: Optional[str] = None,
+    designation: Optional[str] = None,
+    work_status: Optional[str] = None,
+    search: Optional[str] = Query(None, alias="q"),
     is_active: Optional[bool] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -91,6 +94,21 @@ def list_hr_staff(
     q = db.query(HotelStaffMember).filter(HotelStaffMember.property_id == property_id)
     if department:
         q = q.filter(func.lower(HotelStaffMember.department) == department.strip().lower())
+    if designation:
+        q = q.filter(func.lower(HotelStaffMember.designation) == designation.strip().lower())
+    if work_status:
+        q = q.filter(func.lower(HotelStaffMember.work_status) == work_status.strip().lower())
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        q = q.filter(
+            or_(
+                HotelStaffMember.full_name.ilike(pattern),
+                HotelStaffMember.phone.ilike(pattern),
+                HotelStaffMember.employee_code.ilike(pattern),
+                HotelStaffMember.email.ilike(pattern),
+                HotelStaffMember.designation.ilike(pattern),
+            )
+        )
     if is_active is not None:
         q = q.filter(HotelStaffMember.is_active == is_active)
     return q.order_by(HotelStaffMember.created_at.desc()).all()
