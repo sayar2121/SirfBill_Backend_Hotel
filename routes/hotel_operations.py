@@ -11,6 +11,7 @@ from models.database import get_db
 from models.user import User
 from models.hotel_property import HotelRoom
 from models.hotel_reservation import HotelFolio, HotelFolioItem, HotelReservation, HotelReservationRoom
+from models.hotel_staff import HotelStaffMember
 from models.hotel_operations import (
     HotelHousekeepingTask,
     HotelLostAndFound,
@@ -117,6 +118,33 @@ def list_housekeeping_tasks(
     return q.order_by(HotelHousekeepingTask.created_at.desc()).all()
 
 
+def _sync_staff_housekeeping_status(
+    db: Session,
+    staff_id: Optional[UUID],
+    task_status: str,
+    room_number: Optional[str],
+) -> None:
+    if not staff_id:
+        return
+    staff = db.query(HotelStaffMember).filter(HotelStaffMember.id == staff_id).first()
+    if not staff:
+        return
+    room_label = f"Room {room_number}" if room_number else "Room"
+    if task_status == "Assigned":
+        staff.work_status = "Assigned"
+        staff.current_assignment_type = "Room"
+        staff.current_assignment_label = room_label
+    elif task_status in ("Cleaning", "Inspection"):
+        staff.work_status = "Working"
+        if not staff.current_assignment_type:
+            staff.current_assignment_type = "Room"
+            staff.current_assignment_label = room_label
+    elif task_status in ("Clean", "Available", "Reserved"):
+        staff.work_status = "Free"
+        staff.current_assignment_type = None
+        staff.current_assignment_label = None
+
+
 @router.post("/housekeeping/tasks", status_code=status.HTTP_201_CREATED)
 def create_housekeeping_task(
     payload: HousekeepingTaskCreate,
@@ -132,6 +160,7 @@ def create_housekeeping_task(
             data["room_number"] = rm.room_number
     task = HotelHousekeepingTask(**data)
     db.add(task)
+    _sync_staff_housekeeping_status(db, task.assigned_to, task.status, task.room_number)
     db.commit()
     db.refresh(task)
     return task
@@ -161,6 +190,9 @@ async def update_housekeeping_status(
     room = db.query(HotelRoom).filter(HotelRoom.id == task.room_id).first()
     if room and payload.status in ("Dirty", "Cleaning", "Clean", "Inspected", "Available"):
         room.status = payload.status
+
+    room_number = task.room_number or (room.room_number if room else None)
+    _sync_staff_housekeeping_status(db, task.assigned_to, payload.status, room_number)
 
     db.commit()
     db.refresh(task)

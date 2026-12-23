@@ -658,6 +658,16 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS assigned_staff_id UUID;"))
         conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS notes TEXT;"))
         conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS previous_room_status VARCHAR(30);"))
+        # Hotel staff extensions
+        conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS profile_photo_url VARCHAR(500);"))
+        conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS joining_date DATE;"))
+        conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS employment_type VARCHAR(30) DEFAULT 'Full-Time';"))
+        conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS emergency_contact VARCHAR(100);"))
+        conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS id_proof_type VARCHAR(60);"))
+        conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS id_proof_number VARCHAR(100);"))
+        conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS work_status VARCHAR(30) DEFAULT 'Free';"))
+        conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS current_assignment_type VARCHAR(30);"))
+        conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS current_assignment_label VARCHAR(150);"))
 
 except Exception as e:
     print(f"Schema startup migration note: {e}")

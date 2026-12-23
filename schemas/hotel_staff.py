@@ -15,6 +15,15 @@ class StaffMemberCreate(BaseModel):
     designation: Optional[str] = None
     base_salary: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
     permissions: List[str] = Field(default_factory=list)
+    profile_photo_url: Optional[str] = None
+    joining_date: Optional[date] = None
+    employment_type: str = "Full-Time"
+    emergency_contact: Optional[str] = None
+    id_proof_type: Optional[str] = None
+    id_proof_number: Optional[str] = None
+    work_status: str = "Free"
+    current_assignment_type: Optional[str] = None
+    current_assignment_label: Optional[str] = None
     is_active: bool = True
 
 
@@ -27,6 +36,15 @@ class StaffMemberUpdate(BaseModel):
     designation: Optional[str] = None
     base_salary: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
     permissions: Optional[List[str]] = None
+    profile_photo_url: Optional[str] = None
+    joining_date: Optional[date] = None
+    employment_type: Optional[str] = None
+    emergency_contact: Optional[str] = None
+    id_proof_type: Optional[str] = None
+    id_proof_number: Optional[str] = None
+    work_status: Optional[str] = None
+    current_assignment_type: Optional[str] = None
+    current_assignment_label: Optional[str] = None
     is_active: Optional[bool] = None
 
 

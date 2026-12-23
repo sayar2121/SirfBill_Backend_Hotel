@@ -1,10 +1,11 @@
+import os
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional, List
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile, status, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -105,6 +106,37 @@ def create_hr_staff(payload: StaffMemberCreate, db: Session = Depends(get_db), c
     db.add(member)
     db.flush()
     _log_staff_activity(db, payload.property_id, "STAFF_CREATED", "Staff", f"Created {member.full_name} ({member.employee_code})", current_user, member.id)
+    db.commit()
+    db.refresh(member)
+    return member
+
+
+@router.post("/{staff_id}/photo")
+async def upload_staff_photo(
+    staff_id: UUID,
+    file: UploadFile = File(..., description="Staff profile photo (.jpg, .jpeg, .png, .webp)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Upload or replace a staff member's profile photo."""
+    member = db.query(HotelStaffMember).filter(HotelStaffMember.id == staff_id).first()
+    if not member:
+        raise HTTPException(status_code=404, detail="Staff member not found")
+
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
+        raise HTTPException(status_code=400, detail="Invalid file type. Allowed: .jpg, .jpeg, .png, .webp")
+
+    upload_dir = os.path.join("uploads", "staff", str(staff_id))
+    os.makedirs(upload_dir, exist_ok=True)
+    filename = f"profile_{uuid.uuid4().hex[:8]}{ext}"
+    file_path = os.path.join(upload_dir, filename)
+    content = await file.read()
+    with open(file_path, "wb") as f:
+        f.write(content)
+
+    member.profile_photo_url = f"/uploads/staff/{staff_id}/{filename}"
+    _log_staff_activity(db, member.property_id, "STAFF_PHOTO_UPDATED", "Staff", f"Updated profile photo for {member.full_name}", current_user, member.id)
     db.commit()
     db.refresh(member)
     return member
