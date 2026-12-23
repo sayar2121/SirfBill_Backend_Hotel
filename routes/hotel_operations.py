@@ -10,7 +10,7 @@ from utils.hotel_room_helper import effective_room_status, get_room_reservation_
 from models.database import get_db
 from models.user import User
 from models.hotel_property import HotelRoom
-from models.hotel_reservation import HotelFolio, HotelFolioItem
+from models.hotel_reservation import HotelFolio, HotelFolioItem, HotelReservation, HotelReservationRoom
 from models.hotel_operations import (
     HotelHousekeepingTask,
     HotelLostAndFound,
@@ -323,6 +323,7 @@ def _serialize_maintenance_ticket(t: HotelMaintenanceTicket) -> dict:
         "assigned_to": t.assigned_to_name or (str(t.assigned_to) if t.assigned_to else None),
         "assigned_staff_id": str(t.assigned_staff_id) if t.assigned_staff_id else (str(t.assigned_to) if t.assigned_to else None),
         "block_room": bool(t.blocks_room),
+        "previous_room_status": t.previous_room_status,
         "estimated_cost": float(t.estimated_cost or 0),
         "actual_cost": float(t.actual_cost or t.cost or 0),
         "status": t.status,
@@ -377,6 +378,7 @@ async def create_maintenance_ticket(
             room_number = room.room_number
 
     issue_text = payload.issue or payload.description or payload.category
+    previous_room_status = room.status if (block_room and room is not None) else None
     ticket = HotelMaintenanceTicket(
         ticket_code=f"MNT-{uuid.uuid4().hex[:6].upper()}",
         property_id=payload.property_id,
@@ -389,6 +391,7 @@ async def create_maintenance_ticket(
         priority=payload.priority,
         status=payload.status,
         blocks_room=block_room,
+        previous_room_status=previous_room_status,
         estimated_cost=payload.estimated_cost,
         assigned_to=staff_uuid,
         assigned_to_name=assigned_name,
@@ -449,18 +452,36 @@ async def update_maintenance_ticket(
         ticket.assigned_staff_id = payload.assigned_staff_id
         ticket.assigned_to = payload.assigned_staff_id
 
+    ws_room_update = None
     if ticket.status == "Completed" and ticket.blocks_room and ticket.room_id:
         room = db.query(HotelRoom).filter(HotelRoom.id == ticket.room_id).first()
         if room:
-            rf = get_room_reservation_flags_map(db, [room.id]).get(room.id, {"is_reserved": False})
-            room.status = "Reserved" if rf["is_reserved"] else "Available"
-            await ws_manager.broadcast(
-                str(ticket.property_id),
-                {"event": "room.status_updated", "room_id": str(room.id), "status": room.status},
+            has_checked_in = (
+                db.query(HotelReservationRoom.id)
+                .join(HotelReservation, HotelReservation.id == HotelReservationRoom.reservation_id)
+                .filter(
+                    HotelReservationRoom.room_id == room.id,
+                    HotelReservation.status == "CheckedIn",
+                )
+                .first()
+                is not None
             )
+            if has_checked_in:
+                room.status = "Occupied"
+            elif ticket.previous_room_status in ("Dirty", "Cleaning"):
+                room.status = ticket.previous_room_status
+            else:
+                rf = get_room_reservation_flags_map(db, [room.id]).get(room.id, {"is_reserved": False})
+                room.status = "Reserved" if rf["is_reserved"] else "Available"
+            ws_room_update = (str(ticket.property_id), str(room.id), room.status)
 
     db.commit()
     db.refresh(ticket)
+    if ws_room_update:
+        await ws_manager.broadcast(
+            ws_room_update[0],
+            {"event": "room.status_updated", "room_id": ws_room_update[1], "status": ws_room_update[2]},
+        )
     return _serialize_maintenance_ticket(ticket)
 
 

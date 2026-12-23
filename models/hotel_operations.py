@@ -118,6 +118,7 @@ class HotelMaintenanceTicket(Base):
     description = Column(Text, nullable=False)
     status = Column(String(30), default="Pending", index=True)  # Pending, InProgress, Completed, Cancelled
     blocks_room = Column(Boolean, default=False)
+    previous_room_status = Column(String(30), nullable=True)
     estimated_cost = Column(Numeric(12, 2), default=0)
     actual_cost = Column(Numeric(12, 2), default=0)
     cost = Column(Numeric(12, 2), default=0)
