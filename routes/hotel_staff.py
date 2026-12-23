@@ -126,9 +126,23 @@ def list_staff_shifts(
     return q.order_by(HotelStaffShift.shift_date.desc(), HotelStaffShift.start_time.asc()).all()
 
 
+_SHIFT_TIME_DEFAULTS = {
+    "morning": ("08:00", "16:00"),
+    "afternoon": ("14:00", "22:00"),
+    "evening": ("16:00", "00:00"),
+    "night": ("00:00", "08:00"),
+}
+
+
 @router.post("/shifts", status_code=status.HTTP_201_CREATED)
 def create_staff_shift(payload: ShiftCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    shift = HotelStaffShift(**payload.model_dump())
+    data = payload.model_dump()
+    default_start, default_end = _SHIFT_TIME_DEFAULTS.get(payload.shift_name.strip().lower(), ("09:00", "17:00"))
+    if not data.get("start_time"):
+        data["start_time"] = default_start
+    if not data.get("end_time"):
+        data["end_time"] = default_end
+    shift = HotelStaffShift(**data)
     db.add(shift)
     _log_staff_activity(db, payload.property_id, "SHIFT_ASSIGNED", "Shifts", f"{payload.shift_name} on {payload.shift_date}", current_user, payload.staff_id)
     db.commit()

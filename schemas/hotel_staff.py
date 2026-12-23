@@ -35,8 +35,8 @@ class ShiftCreate(BaseModel):
     staff_id: UUID
     shift_name: str
     shift_date: date
-    start_time: str
-    end_time: str
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
     notes: Optional[str] = None
 
 
