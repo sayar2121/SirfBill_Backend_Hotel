@@ -62,6 +62,7 @@ from schemas.hotel import (
     # Base
     ReservationRoomInput,
     ReservationUpdate,
+    CheckOutRequest,
     FrontDeskBookingCreate,
     FrontDeskPaymentRequest,
 )
@@ -1193,6 +1194,70 @@ def delete_reservation(
     db.delete(res)
     db.commit()
     return None
+
+
+@router.post("/{reservation_id}/check-out")
+def check_out_guest(
+    reservation_id: UUID,
+    payload: CheckOutRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Settle any remaining folio balance, check out guest, update room status, and generate final receipt."""
+    res = db.query(HotelReservation).filter(HotelReservation.id == reservation_id).first()
+    if not res:
+        raise HTTPException(status_code=404, detail="Reservation not found")
+    if res.status != "CheckedIn":
+        raise HTTPException(status_code=400, detail=f"Cannot check out reservation in status {res.status}")
+
+    folio = res.folio
+    if folio:
+        if payload.payment_amount > 0:
+            db.add(HotelPayment(
+                folio_id=folio.id,
+                amount=payload.payment_amount,
+                mode=payload.payment_mode,
+                reference_no=payload.reference_no,
+                cashier_id=current_user.id,
+            ))
+            folio.total_payments = Decimal(str(folio.total_payments or 0)) + payload.payment_amount
+
+        balance_due = Decimal(str(folio.total_charges or 0)) + Decimal(str(folio.total_taxes or 0)) - Decimal(str(folio.total_payments or 0))
+        folio.balance_due = balance_due
+        if balance_due > 0:
+            db.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unpaid balance of {float(balance_due):.2f} remains. Collect full payment before check-out.",
+            )
+        folio.status = "Settled"
+    else:
+        balance_due = Decimal("0.00")
+
+    res.status = "CheckedOut"
+    res.payment_status = "Paid"
+    res.actual_check_out_at = datetime.utcnow()
+
+    next_room_status = "Dirty" if payload.mark_room_dirty else "Available"
+    for rr in res.rooms:
+        if rr.room_id:
+            room = db.query(HotelRoom).filter(HotelRoom.id == rr.room_id).first()
+            if room:
+                room.status = next_room_status
+
+    db.commit()
+    db.refresh(res)
+    if folio:
+        db.refresh(folio)
+    bundle = _build_receipt_bundle(db, res)
+
+    return {
+        "reservation": res,
+        "folio": folio,
+        "balance_due": float(balance_due),
+        "receipt_url": bundle["receipt_url"],
+        "receipt": bundle["receipt"],
+    }
 
 
 @router.post("/{reservation_id}/collect-payment")

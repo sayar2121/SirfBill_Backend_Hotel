@@ -460,6 +460,13 @@ class FrontDeskPaymentRequest(BaseModel):
     reference_no: Optional[str] = None
 
 
+class CheckOutRequest(BaseModel):
+    payment_amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    payment_mode: str = "Cash"
+    reference_no: Optional[str] = None
+    mark_room_dirty: bool = True
+
+
 class ReservationUpdate(BaseModel):
     """Update reservation details (dates, guests, room, rate, status, notes)"""
     check_in_date: Optional[date] = None

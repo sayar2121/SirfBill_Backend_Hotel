@@ -587,6 +587,7 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_reservations ADD COLUMN IF NOT EXISTS cancelled_by UUID;"))
         conn.execute(sa.text("ALTER TABLE hotel_reservations ADD COLUMN IF NOT EXISTS cancellation_fee NUMERIC(12, 2) DEFAULT 0;"))
         conn.execute(sa.text("ALTER TABLE hotel_reservations ADD COLUMN IF NOT EXISTS confirmed_at TIMESTAMP WITHOUT TIME ZONE;"))
+        conn.execute(sa.text("ALTER TABLE hotel_reservations ADD COLUMN IF NOT EXISTS actual_check_out_at TIMESTAMP WITHOUT TIME ZONE;"))
 
         conn.execute(sa.text("CREATE INDEX IF NOT EXISTS idx_reservations_corporate ON hotel_reservations (corporate_id);"))
         conn.execute(sa.text("CREATE INDEX IF NOT EXISTS idx_reservations_travel_agent ON hotel_reservations (travel_agent_id);"))
