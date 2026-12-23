@@ -1,7 +1,8 @@
+import uuid
 from typing import Dict, List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
@@ -31,6 +32,7 @@ from schemas.hotel_operations import (
     RoomServiceOrderCreate,
     RoomServiceStatusUpdate,
     MaintenanceTicketCreate,
+    MaintenanceTicketUpdate,
     MaintenanceStatusUpdate,
 )
 
@@ -307,29 +309,159 @@ async def update_room_service_status(
 
 
 # --- 3. Maintenance ---
+def _serialize_maintenance_ticket(t: HotelMaintenanceTicket) -> dict:
+    return {
+        "id": str(t.id),
+        "ticket_code": t.ticket_code,
+        "property_id": str(t.property_id),
+        "room_id": str(t.room_id) if t.room_id else None,
+        "room_number": t.room_number,
+        "area_label": t.area_label,
+        "category": t.category,
+        "issue": t.issue or t.description,
+        "priority": t.priority,
+        "assigned_to": t.assigned_to_name or (str(t.assigned_to) if t.assigned_to else None),
+        "assigned_staff_id": str(t.assigned_staff_id) if t.assigned_staff_id else (str(t.assigned_to) if t.assigned_to else None),
+        "block_room": bool(t.blocks_room),
+        "estimated_cost": float(t.estimated_cost or 0),
+        "actual_cost": float(t.actual_cost or t.cost or 0),
+        "status": t.status,
+        "notes": t.notes,
+        "created_at": t.created_at.isoformat() if t.created_at else None,
+    }
+
+
+def _parse_assigned_fields(assigned_to_val) -> tuple[Optional[UUID], Optional[str]]:
+    if assigned_to_val is None:
+        return None, None
+    if isinstance(assigned_to_val, UUID):
+        return assigned_to_val, None
+    s = str(assigned_to_val).strip()
+    if not s:
+        return None, None
+    try:
+        return UUID(s), None
+    except ValueError:
+        return None, s
+
+
+@router.get("/maintenance/tickets")
+def list_maintenance_tickets(
+    property_id: UUID,
+    status_filter: Optional[str] = Query(None, alias="status"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = db.query(HotelMaintenanceTicket).filter(HotelMaintenanceTicket.property_id == property_id)
+    if status_filter:
+        q = q.filter(HotelMaintenanceTicket.status == status_filter)
+    rows = q.order_by(HotelMaintenanceTicket.created_at.desc()).all()
+    return [_serialize_maintenance_ticket(t) for t in rows]
+
+
 @router.post("/maintenance/tickets", status_code=status.HTTP_201_CREATED)
 async def create_maintenance_ticket(
     payload: MaintenanceTicketCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    ticket = HotelMaintenanceTicket(**payload.model_dump())
+    block_room = payload.block_room if payload.block_room is not None else payload.blocks_room
+    assigned_uuid, assigned_name = _parse_assigned_fields(payload.assigned_to)
+    staff_uuid = payload.assigned_staff_id or assigned_uuid
+
+    room_number = payload.room_number
+    room = None
+    if payload.room_id:
+        room = db.query(HotelRoom).filter(HotelRoom.id == payload.room_id).first()
+        if room and not room_number:
+            room_number = room.room_number
+
+    issue_text = payload.issue or payload.description or payload.category
+    ticket = HotelMaintenanceTicket(
+        ticket_code=f"MNT-{uuid.uuid4().hex[:6].upper()}",
+        property_id=payload.property_id,
+        room_id=payload.room_id,
+        room_number=room_number,
+        area_label=payload.area_label,
+        category=payload.category,
+        issue=issue_text,
+        description=payload.description or issue_text,
+        priority=payload.priority,
+        status=payload.status,
+        blocks_room=block_room,
+        estimated_cost=payload.estimated_cost,
+        assigned_to=staff_uuid,
+        assigned_to_name=assigned_name,
+        assigned_staff_id=staff_uuid,
+        notes=payload.notes,
+    )
     db.add(ticket)
 
-    if payload.blocks_room and payload.room_id:
-        room = db.query(HotelRoom).filter(HotelRoom.id == payload.room_id).first()
-        if room:
-            room.status = "OutOfOrder"
+    if block_room and room is not None:
+        room.status = "Maintenance"
 
     db.commit()
     db.refresh(ticket)
 
-    if payload.blocks_room and payload.room_id:
+    if block_room and payload.room_id:
         await ws_manager.broadcast(
             str(ticket.property_id),
-            {"event": "room.status_updated", "room_id": str(payload.room_id), "status": "OutOfOrder"},
+            {"event": "room.status_updated", "room_id": str(payload.room_id), "status": "Maintenance"},
         )
-    return ticket
+    return _serialize_maintenance_ticket(ticket)
+
+
+@router.patch("/maintenance/tickets/{ticket_id}")
+async def update_maintenance_ticket(
+    ticket_id: UUID,
+    payload: MaintenanceTicketUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    ticket = db.query(HotelMaintenanceTicket).filter(HotelMaintenanceTicket.id == ticket_id).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Maintenance ticket not found")
+
+    if payload.status is not None:
+        ticket.status = payload.status
+    if payload.actual_cost is not None:
+        ticket.actual_cost = payload.actual_cost
+        ticket.cost = payload.actual_cost
+    elif payload.cost is not None:
+        ticket.actual_cost = payload.cost
+        ticket.cost = payload.cost
+    if payload.estimated_cost is not None:
+        ticket.estimated_cost = payload.estimated_cost
+    if payload.notes is not None:
+        ticket.notes = payload.notes
+    if payload.priority is not None:
+        ticket.priority = payload.priority
+    if payload.block_room is not None:
+        ticket.blocks_room = payload.block_room
+    if payload.assigned_to is not None:
+        assigned_uuid, assigned_name = _parse_assigned_fields(payload.assigned_to)
+        if assigned_uuid is not None:
+            ticket.assigned_to = assigned_uuid
+            ticket.assigned_staff_id = assigned_uuid
+        if assigned_name is not None:
+            ticket.assigned_to_name = assigned_name
+    if payload.assigned_staff_id is not None:
+        ticket.assigned_staff_id = payload.assigned_staff_id
+        ticket.assigned_to = payload.assigned_staff_id
+
+    if ticket.status == "Completed" and ticket.blocks_room and ticket.room_id:
+        room = db.query(HotelRoom).filter(HotelRoom.id == ticket.room_id).first()
+        if room:
+            rf = get_room_reservation_flags_map(db, [room.id]).get(room.id, {"is_reserved": False})
+            room.status = "Reserved" if rf["is_reserved"] else "Available"
+            await ws_manager.broadcast(
+                str(ticket.property_id),
+                {"event": "room.status_updated", "room_id": str(room.id), "status": room.status},
+            )
+
+    db.commit()
+    db.refresh(ticket)
+    return _serialize_maintenance_ticket(ticket)
 
 
 @router.patch("/maintenance/tickets/{ticket_id}/status")
@@ -339,21 +471,28 @@ async def update_maintenance_status(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    return await update_maintenance_ticket(
+        ticket_id,
+        MaintenanceTicketUpdate(
+            status=payload.status,
+            actual_cost=payload.actual_cost if payload.actual_cost is not None else payload.cost,
+            notes=payload.notes,
+            assigned_to=payload.assigned_to,
+        ),
+        db=db,
+        current_user=current_user,
+    )
+
+
+@router.delete("/maintenance/tickets/{ticket_id}")
+def delete_maintenance_ticket(
+    ticket_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     ticket = db.query(HotelMaintenanceTicket).filter(HotelMaintenanceTicket.id == ticket_id).first()
     if not ticket:
         raise HTTPException(status_code=404, detail="Maintenance ticket not found")
-
-    ticket.status = payload.status
-    if payload.cost is not None:
-        ticket.cost = payload.cost
-    if payload.assigned_to is not None:
-        ticket.assigned_to = payload.assigned_to
-
-    if payload.status == "Approved" and ticket.blocks_room and ticket.room_id:
-        room = db.query(HotelRoom).filter(HotelRoom.id == ticket.room_id).first()
-        if room and room.status == "OutOfOrder":
-            room.status = "Dirty"
-
+    db.delete(ticket)
     db.commit()
-    db.refresh(ticket)
-    return ticket
+    return {"status": "Deleted", "id": str(ticket_id)}

@@ -86,13 +86,36 @@ class RoomServiceStatusUpdate(BaseModel):
 class MaintenanceTicketCreate(BaseModel):
     property_id: UUID
     room_id: Optional[UUID] = None
+    room_number: Optional[str] = None
+    area_label: Optional[str] = None
     category: str  # Electrical, Plumbing, AC, Furniture, Equipment
+    issue: Optional[str] = None
+    description: Optional[str] = None
     priority: str = "Medium"
-    description: str
+    assigned_to: Optional[str | UUID] = None
+    assigned_staff_id: Optional[UUID] = None
+    block_room: Optional[bool] = None
     blocks_room: bool = False
+    estimated_cost: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    notes: Optional[str] = None
+    status: str = "Pending"
+
+
+class MaintenanceTicketUpdate(BaseModel):
+    status: Optional[str] = None  # Pending, InProgress, Completed, Cancelled
+    actual_cost: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    cost: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    estimated_cost: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    notes: Optional[str] = None
+    assigned_to: Optional[str | UUID] = None
+    assigned_staff_id: Optional[UUID] = None
+    priority: Optional[str] = None
+    block_room: Optional[bool] = None
 
 
 class MaintenanceStatusUpdate(BaseModel):
-    status: str  # Open, InProgress, Completed, Approved
+    status: str  # Open, InProgress, Completed, Approved, Cancelled
     cost: Optional[Decimal] = None
-    assigned_to: Optional[UUID] = None
+    actual_cost: Optional[Decimal] = None
+    notes: Optional[str] = None
+    assigned_to: Optional[str | UUID] = None

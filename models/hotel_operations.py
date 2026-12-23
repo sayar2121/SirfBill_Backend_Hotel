@@ -107,14 +107,23 @@ class HotelMaintenanceTicket(Base):
     __tablename__ = "hotel_maintenance_tickets"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    ticket_code = Column(String(40), unique=True, nullable=True, index=True)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
     room_id = Column(UUID(as_uuid=True), ForeignKey("hotel_rooms.id", ondelete="SET NULL"), nullable=True, index=True)
+    room_number = Column(String(30), nullable=True)
+    area_label = Column(String(150), nullable=True)
     category = Column(String(40), nullable=False)  # Electrical, Plumbing, AC, Furniture, Equipment
+    issue = Column(Text, nullable=True)
     priority = Column(String(20), default="Medium")  # Low, Medium, High, Urgent
     description = Column(Text, nullable=False)
-    status = Column(String(30), default="Open", index=True)  # Open, InProgress, Completed, Approved
+    status = Column(String(30), default="Pending", index=True)  # Pending, InProgress, Completed, Cancelled
     blocks_room = Column(Boolean, default=False)
+    estimated_cost = Column(Numeric(12, 2), default=0)
+    actual_cost = Column(Numeric(12, 2), default=0)
     cost = Column(Numeric(12, 2), default=0)
     assigned_to = Column(UUID(as_uuid=True), nullable=True)
+    assigned_to_name = Column(String(150), nullable=True)
+    assigned_staff_id = Column(UUID(as_uuid=True), nullable=True)
+    notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

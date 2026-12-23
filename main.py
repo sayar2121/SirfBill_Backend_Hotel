@@ -647,6 +647,16 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS room_number VARCHAR(30);"))
         conn.execute(sa.text("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS found_location VARCHAR(150);"))
         conn.execute(sa.text("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS found_by_name VARCHAR(150);"))
+        # Maintenance ticket extensions
+        conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS ticket_code VARCHAR(40);"))
+        conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS room_number VARCHAR(30);"))
+        conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS area_label VARCHAR(150);"))
+        conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS issue TEXT;"))
+        conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS estimated_cost NUMERIC(12, 2) DEFAULT 0;"))
+        conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS actual_cost NUMERIC(12, 2) DEFAULT 0;"))
+        conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS assigned_to_name VARCHAR(150);"))
+        conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS assigned_staff_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS notes TEXT;"))
 
 except Exception as e:
     print(f"Schema startup migration note: {e}")
