@@ -15,11 +15,19 @@ from models.hotel_operations import (
     HotelLostAndFound,
     HotelRoomServiceOrder,
     HotelMaintenanceTicket,
+    HotelHousekeepingLinen,
+    HotelHousekeepingMinibar,
+    HotelHousekeepingDamageReport,
 )
 from schemas.hotel_operations import (
     HousekeepingTaskCreate,
     HousekeepingStatusUpdate,
     LostAndFoundCreate,
+    LostAndFoundStatusUpdate,
+    LinenCreate,
+    MinibarCreate,
+    DamageReportCreate,
+    DamageReportStatusUpdate,
     RoomServiceOrderCreate,
     RoomServiceStatusUpdate,
     MaintenanceTicketCreate,
@@ -94,13 +102,33 @@ def list_housekeeping_rooms(
         }
         for r in rooms
     ]
+@router.get("/housekeeping/tasks")
+def list_housekeeping_tasks(
+    property_id: UUID,
+    status_filter: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = db.query(HotelHousekeepingTask).filter(HotelHousekeepingTask.property_id == property_id)
+    if status_filter:
+        q = q.filter(HotelHousekeepingTask.status == status_filter)
+    return q.order_by(HotelHousekeepingTask.created_at.desc()).all()
+
+
 @router.post("/housekeeping/tasks", status_code=status.HTTP_201_CREATED)
 def create_housekeeping_task(
     payload: HousekeepingTaskCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    task = HotelHousekeepingTask(**payload.model_dump())
+    data = payload.model_dump()
+    if not data.get("cleaning_type"):
+        data["cleaning_type"] = data.get("task_type", "Checkout")
+    if not data.get("room_number"):
+        rm = db.query(HotelRoom).filter(HotelRoom.id == payload.room_id).first()
+        if rm:
+            data["room_number"] = rm.room_number
+    task = HotelHousekeepingTask(**data)
     db.add(task)
     db.commit()
     db.refresh(task)
@@ -142,7 +170,40 @@ async def update_housekeeping_status(
     return task
 
 
-@router.post("/housekeeping/lost-and-found", status_code=status.HTTP_201_CREATED)
+@router.get("/housekeeping/linen")
+def list_housekeeping_linen(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return db.query(HotelHousekeepingLinen).filter(HotelHousekeepingLinen.property_id == property_id).order_by(HotelHousekeepingLinen.item_name.asc()).all()
+
+
+@router.post("/housekeeping/linen", status_code=status.HTTP_201_CREATED)
+def create_or_update_housekeeping_linen(payload: LinenCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    item = HotelHousekeepingLinen(**payload.model_dump())
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+@router.get("/housekeeping/minibar")
+def list_housekeeping_minibar(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return db.query(HotelHousekeepingMinibar).filter(HotelHousekeepingMinibar.property_id == property_id).order_by(HotelHousekeepingMinibar.created_at.desc()).all()
+
+
+@router.post("/housekeeping/minibar", status_code=status.HTTP_201_CREATED)
+def create_housekeeping_minibar(payload: MinibarCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    entry = HotelHousekeepingMinibar(**payload.model_dump(), recorded_by=current_user.id)
+    db.add(entry)
+    db.commit()
+    db.refresh(entry)
+    return entry
+
+
+@router.get("/housekeeping/lost-found")
+def list_lost_and_found(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return db.query(HotelLostAndFound).filter(HotelLostAndFound.property_id == property_id).order_by(HotelLostAndFound.created_at.desc()).all()
+
+
+@router.post("/housekeeping/lost-found", status_code=status.HTTP_201_CREATED)
 def log_lost_and_found(
     payload: LostAndFoundCreate,
     db: Session = Depends(get_db),
@@ -153,6 +214,42 @@ def log_lost_and_found(
     db.commit()
     db.refresh(entry)
     return entry
+
+
+@router.patch("/housekeeping/lost-found/{item_id}")
+def update_lost_and_found_status(item_id: UUID, payload: LostAndFoundStatusUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    item = db.query(HotelLostAndFound).filter(HotelLostAndFound.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Lost & found item not found")
+    item.status = payload.status
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+@router.get("/housekeeping/damage-reports")
+def list_damage_reports(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return db.query(HotelHousekeepingDamageReport).filter(HotelHousekeepingDamageReport.property_id == property_id).order_by(HotelHousekeepingDamageReport.created_at.desc()).all()
+
+
+@router.post("/housekeeping/damage-reports", status_code=status.HTTP_201_CREATED)
+def create_damage_report(payload: DamageReportCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    report = HotelHousekeepingDamageReport(**payload.model_dump(), reported_by=current_user.id)
+    db.add(report)
+    db.commit()
+    db.refresh(report)
+    return report
+
+
+@router.patch("/housekeeping/damage-reports/{report_id}")
+def update_damage_report_status(report_id: UUID, payload: DamageReportStatusUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    report = db.query(HotelHousekeepingDamageReport).filter(HotelHousekeepingDamageReport.id == report_id).first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Damage report not found")
+    report.status = payload.status
+    db.commit()
+    db.refresh(report)
+    return report
 
 
 # --- 2. Room Service ---

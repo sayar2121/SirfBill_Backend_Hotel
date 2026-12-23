@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Numeric, Boolean, DateTime, ForeignKey, Text
+from sqlalchemy import Column, String, Integer, Numeric, Boolean, DateTime, ForeignKey, Text
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
 from .database import Base
@@ -12,9 +12,12 @@ class HotelHousekeepingTask(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
     room_id = Column(UUID(as_uuid=True), ForeignKey("hotel_rooms.id", ondelete="CASCADE"), nullable=False, index=True)
+    room_number = Column(String(30), nullable=True)
     task_type = Column(String(30), default="Checkout")  # Checkout, Stayover, DeepClean
+    cleaning_type = Column(String(40), default="Checkout")
     status = Column(String(30), default="Dirty", index=True)  # Dirty, Assigned, Cleaning, Inspection, Clean, Available
     assigned_to = Column(UUID(as_uuid=True), nullable=True, index=True)
+    assigned_staff = Column(String(150), nullable=True)
     supervisor_id = Column(UUID(as_uuid=True), nullable=True)
     checklist = Column(JSONB, default=list)
     minibar_items = Column(JSONB, default=list)
@@ -29,11 +32,58 @@ class HotelLostAndFound(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
     room_id = Column(UUID(as_uuid=True), ForeignKey("hotel_rooms.id", ondelete="SET NULL"), nullable=True)
+    room_number = Column(String(30), nullable=True)
     item_name = Column(String(150), nullable=False)
     description = Column(Text, nullable=True)
+    found_location = Column(String(150), nullable=True)
     found_by = Column(UUID(as_uuid=True), nullable=True)
+    found_by_name = Column(String(150), nullable=True)
     status = Column(String(30), default="Stored")  # Stored, Claimed, Disposed
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class HotelHousekeepingLinen(Base):
+    __tablename__ = "hotel_housekeeping_linen"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    item_name = Column(String(150), nullable=False)
+    clean_count = Column(Integer, default=0, nullable=False)
+    laundry_count = Column(Integer, default=0, nullable=False)
+    damaged_count = Column(Integer, default=0, nullable=False)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class HotelHousekeepingMinibar(Base):
+    __tablename__ = "hotel_housekeeping_minibar"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    room_id = Column(UUID(as_uuid=True), ForeignKey("hotel_rooms.id", ondelete="SET NULL"), nullable=True)
+    room_number = Column(String(30), nullable=False)
+    items_summary = Column(Text, nullable=False)
+    amount = Column(Numeric(12, 2), default=0, nullable=False)
+    recorded_by = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class HotelHousekeepingDamageReport(Base):
+    __tablename__ = "hotel_housekeeping_damage_reports"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    room_id = Column(UUID(as_uuid=True), ForeignKey("hotel_rooms.id", ondelete="SET NULL"), nullable=True)
+    room_number = Column(String(30), nullable=True)
+    item_name = Column(String(150), nullable=False)
+    description = Column(Text, nullable=True)
+    estimated_cost = Column(Numeric(12, 2), default=0, nullable=False)
+    severity = Column(String(30), default="Medium", nullable=False)  # Low, Medium, High
+    status = Column(String(30), default="Reported", nullable=False)  # Reported, InProgress, Resolved, ChargedToGuest
+    reported_by = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
 class HotelRoomServiceOrder(Base):

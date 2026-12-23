@@ -1,14 +1,38 @@
-from datetime import datetime
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Optional, List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, status, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
 from models.database import get_db
 from models.user import User
 from models.hotel_property import HotelProperty, HotelBuilding
+from models.hotel_staff import (
+    HotelStaffMember,
+    HotelStaffShift,
+    HotelStaffAttendance,
+    HotelStaffLeave,
+    HotelStaffPayroll,
+    HotelStaffAdvance,
+    HotelStaffActivityLog,
+)
+from models.hotel_operations import HotelHousekeepingTask
+from schemas.hotel_staff import (
+    StaffMemberCreate,
+    StaffMemberUpdate,
+    ShiftCreate,
+    AttendanceCreate,
+    LeaveCreate,
+    LeaveStatusUpdate,
+    PayrollUpdate,
+    AdvanceCreate,
+    AdvanceStatusUpdate,
+)
 from pydantic import BaseModel, EmailStr
 
 
@@ -43,6 +67,291 @@ class StaffListResponse(BaseModel):
     staff: List[StaffResponse]
 
 
+def _log_staff_activity(db: Session, property_id: UUID, action: str, module: str, details: str, current_user: User, staff_id: Optional[UUID] = None):
+    db.add(HotelStaffActivityLog(
+        property_id=property_id,
+        staff_id=staff_id,
+        action=action,
+        module=module,
+        details=details,
+        performed_by=current_user.id,
+    ))
+
+
+# --- HR & Staff Management Endpoints ---
+@router.get("")
+def list_hr_staff(
+    property_id: UUID,
+    department: Optional[str] = None,
+    is_active: Optional[bool] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = db.query(HotelStaffMember).filter(HotelStaffMember.property_id == property_id)
+    if department:
+        q = q.filter(func.lower(HotelStaffMember.department) == department.strip().lower())
+    if is_active is not None:
+        q = q.filter(HotelStaffMember.is_active == is_active)
+    return q.order_by(HotelStaffMember.created_at.desc()).all()
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_hr_staff(payload: StaffMemberCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    member = HotelStaffMember(
+        tenant_id=current_user.tenant_id or current_user.id,
+        employee_code=f"EMP-{uuid.uuid4().hex[:6].upper()}",
+        **payload.model_dump(),
+    )
+    db.add(member)
+    db.flush()
+    _log_staff_activity(db, payload.property_id, "STAFF_CREATED", "Staff", f"Created {member.full_name} ({member.employee_code})", current_user, member.id)
+    db.commit()
+    db.refresh(member)
+    return member
+
+
+@router.get("/shifts")
+def list_staff_shifts(
+    property_id: UUID,
+    staff_id: Optional[UUID] = None,
+    shift_date: Optional[date] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = db.query(HotelStaffShift).filter(HotelStaffShift.property_id == property_id)
+    if staff_id:
+        q = q.filter(HotelStaffShift.staff_id == staff_id)
+    if shift_date:
+        q = q.filter(HotelStaffShift.shift_date == shift_date)
+    return q.order_by(HotelStaffShift.shift_date.desc(), HotelStaffShift.start_time.asc()).all()
+
+
+@router.post("/shifts", status_code=status.HTTP_201_CREATED)
+def create_staff_shift(payload: ShiftCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    shift = HotelStaffShift(**payload.model_dump())
+    db.add(shift)
+    _log_staff_activity(db, payload.property_id, "SHIFT_ASSIGNED", "Shifts", f"{payload.shift_name} on {payload.shift_date}", current_user, payload.staff_id)
+    db.commit()
+    db.refresh(shift)
+    return shift
+
+
+@router.get("/attendance")
+def list_staff_attendance(
+    property_id: UUID,
+    staff_id: Optional[UUID] = None,
+    attendance_date: Optional[date] = Query(None, alias="date"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = db.query(HotelStaffAttendance).filter(HotelStaffAttendance.property_id == property_id)
+    if staff_id:
+        q = q.filter(HotelStaffAttendance.staff_id == staff_id)
+    if attendance_date:
+        q = q.filter(HotelStaffAttendance.date == attendance_date)
+    return q.order_by(HotelStaffAttendance.date.desc()).all()
+
+
+@router.post("/attendance", status_code=status.HTTP_201_CREATED)
+def record_staff_attendance(payload: AttendanceCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    existing = db.query(HotelStaffAttendance).filter(
+        HotelStaffAttendance.property_id == payload.property_id,
+        HotelStaffAttendance.staff_id == payload.staff_id,
+        HotelStaffAttendance.date == payload.date,
+    ).first()
+    if existing:
+        existing.status = payload.status
+        existing.check_in_time = payload.check_in_time
+        existing.check_out_time = payload.check_out_time
+        existing.notes = payload.notes
+        att = existing
+    else:
+        att = HotelStaffAttendance(**payload.model_dump())
+        db.add(att)
+    _log_staff_activity(db, payload.property_id, "ATTENDANCE_MARKED", "Attendance", f"{payload.date}: {payload.status}", current_user, payload.staff_id)
+    db.commit()
+    db.refresh(att)
+    return att
+
+
+@router.get("/leaves")
+def list_staff_leaves(
+    property_id: UUID,
+    staff_id: Optional[UUID] = None,
+    status_filter: Optional[str] = Query(None, alias="status"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = db.query(HotelStaffLeave).filter(HotelStaffLeave.property_id == property_id)
+    if staff_id:
+        q = q.filter(HotelStaffLeave.staff_id == staff_id)
+    if status_filter:
+        q = q.filter(HotelStaffLeave.status == status_filter)
+    return q.order_by(HotelStaffLeave.created_at.desc()).all()
+
+
+@router.post("/leaves", status_code=status.HTTP_201_CREATED)
+def create_staff_leave(payload: LeaveCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    if payload.end_date < payload.start_date:
+        raise HTTPException(status_code=400, detail="end_date must be on or after start_date")
+    leave = HotelStaffLeave(**payload.model_dump())
+    db.add(leave)
+    _log_staff_activity(db, payload.property_id, "LEAVE_REQUESTED", "Leaves", f"{payload.leave_type} ({payload.start_date} to {payload.end_date})", current_user, payload.staff_id)
+    db.commit()
+    db.refresh(leave)
+    return leave
+
+
+@router.patch("/leaves/{leave_id}")
+def update_leave_status(leave_id: UUID, payload: LeaveStatusUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    leave = db.query(HotelStaffLeave).filter(HotelStaffLeave.id == leave_id).first()
+    if not leave:
+        raise HTTPException(status_code=404, detail="Leave request not found")
+    if payload.status not in ("Pending", "Approved", "Rejected"):
+        raise HTTPException(status_code=400, detail="status must be Pending, Approved, or Rejected")
+    leave.status = payload.status
+    leave.approved_by = current_user.id
+    _log_staff_activity(db, leave.property_id, f"LEAVE_{payload.status.upper()}", "Leaves", f"Leave {leave.id} -> {payload.status}", current_user, leave.staff_id)
+    db.commit()
+    db.refresh(leave)
+    return leave
+
+
+@router.get("/payroll")
+def list_staff_payroll(
+    property_id: UUID,
+    month: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    target_month = month or datetime.utcnow().strftime("%Y-%m")
+    rows = db.query(HotelStaffPayroll).filter(
+        HotelStaffPayroll.property_id == property_id,
+        HotelStaffPayroll.month == target_month,
+    ).all()
+    if not rows:
+        active_staff = db.query(HotelStaffMember).filter(
+            HotelStaffMember.property_id == property_id,
+            HotelStaffMember.is_active == True,
+        ).all()
+        for st in active_staff:
+            p = HotelStaffPayroll(
+                property_id=property_id,
+                staff_id=st.id,
+                month=target_month,
+                base_salary=st.base_salary,
+                net_salary=st.base_salary,
+            )
+            db.add(p)
+        if active_staff:
+            db.commit()
+            rows = db.query(HotelStaffPayroll).filter(
+                HotelStaffPayroll.property_id == property_id,
+                HotelStaffPayroll.month == target_month,
+            ).all()
+    return rows
+
+
+@router.patch("/payroll/{payroll_id}")
+def update_staff_payroll(payroll_id: UUID, payload: PayrollUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    p = db.query(HotelStaffPayroll).filter(HotelStaffPayroll.id == payroll_id).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Payroll record not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(p, k, v)
+    p.net_salary = max(
+        Decimal(str(p.base_salary or 0))
+        + Decimal(str(p.overtime_amount or 0))
+        + Decimal(str(p.bonus_amount or 0))
+        - Decimal(str(p.deductions or 0))
+        - Decimal(str(p.advance_deducted or 0)),
+        Decimal("0.00"),
+    )
+    if payload.status == "Paid" and p.paid_at is None:
+        p.paid_at = datetime.utcnow()
+    _log_staff_activity(db, p.property_id, "PAYROLL_UPDATED", "Payroll", f"Month {p.month}: net={p.net_salary}, status={p.status}", current_user, p.staff_id)
+    db.commit()
+    db.refresh(p)
+    return p
+
+
+@router.get("/advances")
+def list_staff_advances(property_id: UUID, staff_id: Optional[UUID] = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    q = db.query(HotelStaffAdvance).filter(HotelStaffAdvance.property_id == property_id)
+    if staff_id:
+        q = q.filter(HotelStaffAdvance.staff_id == staff_id)
+    return q.order_by(HotelStaffAdvance.created_at.desc()).all()
+
+
+@router.post("/advances", status_code=status.HTTP_201_CREATED)
+def create_staff_advance(payload: AdvanceCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    adv = HotelStaffAdvance(**payload.model_dump())
+    db.add(adv)
+    _log_staff_activity(db, payload.property_id, "ADVANCE_REQUESTED", "Advances", f"Amount: {payload.amount}", current_user, payload.staff_id)
+    db.commit()
+    db.refresh(adv)
+    return adv
+
+
+@router.patch("/advances/{advance_id}")
+def update_staff_advance(advance_id: UUID, payload: AdvanceStatusUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    adv = db.query(HotelStaffAdvance).filter(HotelStaffAdvance.id == advance_id).first()
+    if not adv:
+        raise HTTPException(status_code=404, detail="Advance record not found")
+    adv.status = payload.status
+    adv.approved_by = current_user.id
+    _log_staff_activity(db, adv.property_id, f"ADVANCE_{payload.status.upper()}", "Advances", f"Advance {adv.id} -> {payload.status}", current_user, adv.staff_id)
+    db.commit()
+    db.refresh(adv)
+    return adv
+
+
+@router.get("/performance")
+def get_staff_performance(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    staff_list = db.query(HotelStaffMember).filter(HotelStaffMember.property_id == property_id).all()
+    results = []
+    for st in staff_list:
+        total_att = db.query(HotelStaffAttendance).filter(HotelStaffAttendance.staff_id == st.id).count()
+        present_att = db.query(HotelStaffAttendance).filter(
+            HotelStaffAttendance.staff_id == st.id,
+            HotelStaffAttendance.status.in_(["Present", "HalfDay"]),
+        ).count()
+        shifts_count = db.query(HotelStaffShift).filter(HotelStaffShift.staff_id == st.id).count()
+        tasks_completed = db.query(HotelHousekeepingTask).filter(
+            HotelHousekeepingTask.property_id == property_id,
+            HotelHousekeepingTask.assigned_to == st.id,
+            HotelHousekeepingTask.status.in_(["Clean", "Available", "Inspected"]),
+        ).count()
+        results.append({
+            "staff_id": str(st.id),
+            "employee_code": st.employee_code,
+            "full_name": st.full_name,
+            "department": st.department,
+            "total_attendance_days": total_att,
+            "present_days": present_att,
+            "attendance_rate": round((present_att / total_att) * 100, 1) if total_att > 0 else 0.0,
+            "shifts_assigned": shifts_count,
+            "tasks_completed": tasks_completed,
+        })
+    return results
+
+
+@router.get("/activity-logs")
+def get_staff_activity_logs(
+    property_id: UUID,
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return (
+        db.query(HotelStaffActivityLog)
+        .filter(HotelStaffActivityLog.property_id == property_id)
+        .order_by(HotelStaffActivityLog.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+
+
 @router.get("/buildings/{building_id}", response_model=StaffListResponse)
 def get_building_staff(
     building_id: UUID,
@@ -70,14 +379,25 @@ def get_building_staff(
     }
 
 
-@router.patch("/{user_id}", response_model=StaffResponse)
+@router.patch("/{user_id}")
 def update_staff(
     user_id: UUID,
-    payload: StaffAssignRequest,
+    payload: dict = Body(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Update staff member details (assign person to login)"""
+    """Update HR staff member OR building department login."""
+    hr_member = db.query(HotelStaffMember).filter(HotelStaffMember.id == user_id).first()
+    if hr_member:
+        parsed = StaffMemberUpdate.model_validate(payload)
+        for k, v in parsed.model_dump(exclude_unset=True).items():
+            setattr(hr_member, k, v)
+        _log_staff_activity(db, hr_member.property_id, "STAFF_UPDATED", "Staff", f"Updated {hr_member.full_name}", current_user, hr_member.id)
+        db.commit()
+        db.refresh(hr_member)
+        return hr_member
+
+    assign_req = StaffAssignRequest.model_validate(payload)
     staff = db.query(User).filter(User.id == user_id).first()
     if not staff:
         raise HTTPException(status_code=404, detail="Staff not found")
@@ -96,20 +416,20 @@ def update_staff(
             raise HTTPException(status_code=403, detail="Not authorized for this staff")
     
     # Check if phone is already used by another user
-    if payload.phone != staff.phone:
-        existing = db.query(User).filter(User.phone == payload.phone, User.id != user_id).first()
+    if assign_req.phone != staff.phone:
+        existing = db.query(User).filter(User.phone == assign_req.phone, User.id != user_id).first()
         if existing:
             raise HTTPException(status_code=400, detail="Phone number already in use")
     
     # Update fields
-    staff.name = payload.name
-    staff.phone = payload.phone
-    if payload.email is not None:
-        staff.email = payload.email
-    if payload.password:
-        staff.password = payload.password
+    staff.name = assign_req.name
+    staff.phone = assign_req.phone
+    if assign_req.email is not None:
+        staff.email = assign_req.email
+    if assign_req.password:
+        staff.password = assign_req.password
     
-    staff.updated_at = datetime.utcnow()  # Note: User model doesn't have updated_at, but we can add it
+    staff.updated_at = datetime.utcnow()
     
     db.commit()
     db.refresh(staff)
@@ -151,7 +471,14 @@ def deactivate_staff(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Deactivate a staff member (soft delete)"""
+    """Delete HR staff member OR deactivate building department login."""
+    hr_member = db.query(HotelStaffMember).filter(HotelStaffMember.id == user_id).first()
+    if hr_member:
+        _log_staff_activity(db, hr_member.property_id, "STAFF_DELETED", "Staff", f"Deleted {hr_member.full_name}", current_user, hr_member.id)
+        db.delete(hr_member)
+        db.commit()
+        return {"status": "Deleted", "id": str(user_id)}
+
     staff = db.query(User).filter(User.id == user_id).first()
     if not staff:
         raise HTTPException(status_code=404, detail="Staff not found")

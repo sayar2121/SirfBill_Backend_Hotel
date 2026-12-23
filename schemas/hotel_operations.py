@@ -7,8 +7,12 @@ from pydantic import BaseModel, Field
 class HousekeepingTaskCreate(BaseModel):
     property_id: UUID
     room_id: UUID
+    room_number: Optional[str] = None
     task_type: str = "Checkout"  # Checkout, Stayover, DeepClean
+    cleaning_type: Optional[str] = None
     assigned_to: Optional[UUID] = None
+    assigned_staff: Optional[str] = None
+    status: str = "Dirty"
 
 
 class HousekeepingStatusUpdate(BaseModel):
@@ -22,8 +26,46 @@ class HousekeepingStatusUpdate(BaseModel):
 class LostAndFoundCreate(BaseModel):
     property_id: UUID
     room_id: Optional[UUID] = None
+    room_number: Optional[str] = None
     item_name: str
     description: Optional[str] = None
+    found_location: Optional[str] = None
+    found_by_name: Optional[str] = None
+
+
+class LostAndFoundStatusUpdate(BaseModel):
+    status: str  # Stored, Claimed, Disposed
+
+
+class LinenCreate(BaseModel):
+    property_id: UUID
+    item_name: str
+    clean_count: int = Field(default=0, ge=0)
+    laundry_count: int = Field(default=0, ge=0)
+    damaged_count: int = Field(default=0, ge=0)
+    notes: Optional[str] = None
+
+
+class MinibarCreate(BaseModel):
+    property_id: UUID
+    room_id: Optional[UUID] = None
+    room_number: str
+    items_summary: str
+    amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+
+
+class DamageReportCreate(BaseModel):
+    property_id: UUID
+    room_id: Optional[UUID] = None
+    room_number: Optional[str] = None
+    item_name: str
+    description: Optional[str] = None
+    estimated_cost: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    severity: str = "Medium"  # Low, Medium, High
+
+
+class DamageReportStatusUpdate(BaseModel):
+    status: str  # Reported, InProgress, Resolved, ChargedToGuest
 
 
 class RoomServiceOrderCreate(BaseModel):

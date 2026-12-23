@@ -640,6 +640,13 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS client_documents JSONB DEFAULT '[]'::jsonb;"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS notes TEXT;"))
         conn.execute(sa.text("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();"))
+        # Housekeeping extensions
+        conn.execute(sa.text("ALTER TABLE hotel_housekeeping_tasks ADD COLUMN IF NOT EXISTS room_number VARCHAR(30);"))
+        conn.execute(sa.text("ALTER TABLE hotel_housekeeping_tasks ADD COLUMN IF NOT EXISTS cleaning_type VARCHAR(40) DEFAULT 'Checkout';"))
+        conn.execute(sa.text("ALTER TABLE hotel_housekeeping_tasks ADD COLUMN IF NOT EXISTS assigned_staff VARCHAR(150);"))
+        conn.execute(sa.text("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS room_number VARCHAR(30);"))
+        conn.execute(sa.text("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS found_location VARCHAR(150);"))
+        conn.execute(sa.text("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS found_by_name VARCHAR(150);"))
 
 except Exception as e:
     print(f"Schema startup migration note: {e}")

@@ -43,6 +43,18 @@ from .hotel_operations import (
     HotelLostAndFound,
     HotelRoomServiceOrder,
     HotelMaintenanceTicket,
+    HotelHousekeepingLinen,
+    HotelHousekeepingMinibar,
+    HotelHousekeepingDamageReport,
+)
+from .hotel_staff import (
+    HotelStaffMember,
+    HotelStaffShift,
+    HotelStaffAttendance,
+    HotelStaffLeave,
+    HotelStaffPayroll,
+    HotelStaffAdvance,
+    HotelStaffActivityLog,
 )
 from .hotel_finance import (
     HotelChartOfAccounts,

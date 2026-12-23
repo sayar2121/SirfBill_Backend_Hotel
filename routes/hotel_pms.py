@@ -2202,11 +2202,21 @@ async def create_room(
     return room
 
 
+_ALLOWED_ROOM_STATUSES = {
+    "Dirty", "Assigned", "Cleaning", "Inspection", "Clean", "Available", "Reserved", "Occupied", "Maintenance"
+}
+
+
 @router.patch("/rooms/{room_id}/status")
 def update_room_status(room_id: UUID, payload: RoomStatusUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     room = db.query(HotelRoom).filter(HotelRoom.id == room_id).first()
     if not room:
         raise HTTPException(status_code=404, detail="Room not found")
+    if payload.status not in _ALLOWED_ROOM_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid room status '{payload.status}'. Allowed: {sorted(_ALLOWED_ROOM_STATUSES)}",
+        )
     room.status = payload.status
     db.commit()
     db.refresh(room)
