@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
-from utils.hotel_room_helper import get_room_reservation_flags_map
+from utils.hotel_room_helper import effective_room_status, get_room_reservation_flags_map
 from models.database import get_db
 from models.user import User
 from models.hotel_property import HotelRoom
@@ -87,7 +87,7 @@ def list_housekeeping_rooms(
             "category_id": str(r.category_id),
             "room_number": r.room_number,
             "bed_config": r.bed_config,
-            "status": r.status,
+            "status": effective_room_status(r.status, room_flags.get(r.id, {}).get("is_reserved", False)),
             "is_active": r.is_active,
             "is_reserved": room_flags.get(r.id, {}).get("is_reserved", False),
             "next_reservation_date": room_flags.get(r.id, {}).get("next_reservation_date"),

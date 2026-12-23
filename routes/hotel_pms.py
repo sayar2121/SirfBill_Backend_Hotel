@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from dependencies import get_current_user
 from utils.timezone import get_current_time
 from utils.hotel_pricing_helper import calculate_effective_rate, record_pricing_history, resolve_room_pricing
-from utils.hotel_room_helper import get_room_reservation_flags_map, mark_room_reserved_if_clean
+from utils.hotel_room_helper import effective_room_status, get_room_reservation_flags_map, mark_room_reserved_if_clean
 from models.database import get_db
 from models.user import User
 from models.hotel_property import (
@@ -1602,7 +1602,7 @@ def get_property_full_details(property_id: UUID, db: Session = Depends(get_db), 
             "floor_id": r.floor_id,
             "category_id": r.category_id,
             "bed_config": r.bed_config,
-            "status": r.status,
+            "status": effective_room_status(r.status, rf["is_reserved"]),
             "is_active": r.is_active,
             "is_reserved": rf["is_reserved"],
             "next_reservation_date": rf["next_reservation_date"],
@@ -1816,7 +1816,7 @@ def get_building_floors_with_rooms(
                 "id": room.id,
                 "room_number": room.room_number,
                 "category_id": room.category_id,
-                "status": room.status,
+                "status": effective_room_status(room.status, rf["is_reserved"]),
                 "is_active": room.is_active,
                 "is_reserved": rf["is_reserved"],
                 "next_reservation_date": rf["next_reservation_date"],
@@ -2782,7 +2782,7 @@ def get_reservation_calendar(
             "category_id": str(room.category_id),
             "room_number": room.room_number,
             "bed_config": room.bed_config,
-            "status": room.status,
+            "status": effective_room_status(room.status, cal_room_flags.get(room.id, {}).get("is_reserved", False)),
             "is_active": room.is_active,
             "is_reserved": cal_room_flags.get(room.id, {}).get("is_reserved", False),
             "next_reservation_date": cal_room_flags.get(room.id, {}).get("next_reservation_date"),

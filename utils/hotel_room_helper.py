@@ -11,6 +11,13 @@ def mark_room_reserved_if_clean(room: HotelRoom) -> None:
         room.status = "Reserved"
 
 
+def effective_room_status(room_status: str, is_reserved: bool) -> str:
+    """Return 'Reserved' for clean/available rooms that have an active Confirmed/Tentative booking."""
+    if is_reserved and room_status in ("Available", "Clean", "Inspected"):
+        return "Reserved"
+    return room_status
+
+
 def get_room_reservation_flags_map(db: Session, room_ids: list) -> dict:
     """Return {room_id: {'is_reserved': bool, 'next_reservation_date': str | None}} for Confirmed/Tentative bookings."""
     if not room_ids:
