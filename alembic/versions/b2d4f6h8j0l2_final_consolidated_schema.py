@@ -1287,6 +1287,23 @@ def upgrade() -> None:
         op.execute("ALTER TABLE hotel_buildings DROP COLUMN IF EXISTS has_parking;")
         op.execute("ALTER TABLE hotel_buildings DROP COLUMN IF EXISTS has_elevator;")
 
+    # Drop legacy non-hotel tables so fresh migrations stay Hotel-only
+    op.execute("""
+        DROP TABLE IF EXISTS
+          restaurant_audit_events, restaurant_crm_notifications, restaurant_customer_ledger,
+          restaurant_customers, restaurant_grn, restaurant_grn_items,
+          restaurant_ingredient_categories, restaurant_ingredients, restaurant_kitchen_events,
+          restaurant_kitchen_ticket_items, restaurant_kitchen_tickets, restaurant_loyalty_rules,
+          restaurant_menu_categories, restaurant_menu_items, restaurant_modifier_groups,
+          restaurant_order_lines, restaurant_orders, restaurant_outlets,
+          restaurant_purchase_order_items, restaurant_purchase_orders, restaurant_recipes,
+          restaurant_refunds, restaurant_shifts, restaurant_stock_audit_items,
+          restaurant_stock_audits, restaurant_stock_ledger, restaurant_stock_transfer_items,
+          restaurant_stock_transfers, restaurant_suppliers, restaurant_tables,
+          restaurant_tenders, distributors, shops, shop_settings
+        CASCADE;
+    """)
+
 
 def downgrade() -> None:
     conn = op.get_bind()
