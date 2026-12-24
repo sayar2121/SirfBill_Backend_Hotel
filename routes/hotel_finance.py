@@ -1197,3 +1197,178 @@ def get_hotel_reports_summary(property_id: UUID, db: Session = Depends(get_db), 
         "adr": adr,
         "revpar": revpar,
     }
+
+
+# --- 5. Extended Double-Entry Accounting & Finance (Module 12) ---
+@router.get("/accounting/pnl")
+def get_profit_and_loss(
+    property_id: UUID,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = (
+        db.query(
+            HotelChartOfAccounts.code,
+            HotelChartOfAccounts.name,
+            HotelChartOfAccounts.account_type,
+            func.coalesce(func.sum(HotelJournalLine.debit), 0).label("debit"),
+            func.coalesce(func.sum(HotelJournalLine.credit), 0).label("credit"),
+        )
+        .join(HotelJournalLine, HotelJournalLine.account_id == HotelChartOfAccounts.id)
+        .join(HotelJournalEntry, HotelJournalEntry.id == HotelJournalLine.journal_entry_id)
+        .filter(
+            HotelChartOfAccounts.property_id == property_id,
+            HotelChartOfAccounts.account_type.in_(["Revenue", "Expense"]),
+        )
+    )
+    if start_date:
+        q = q.filter(HotelJournalEntry.entry_date >= start_date)
+    if end_date:
+        q = q.filter(HotelJournalEntry.entry_date <= end_date)
+
+    rows = q.group_by(HotelChartOfAccounts.id).all()
+    revenues = []
+    expenses = []
+    total_revenue = Decimal("0.00")
+    total_expense = Decimal("0.00")
+
+    for r in rows:
+        if r.account_type == "Revenue":
+            amt = Decimal(str(r.credit)) - Decimal(str(r.debit))
+            revenues.append({"code": r.code, "name": r.name, "amount": float(amt)})
+            total_revenue += amt
+        else:
+            amt = Decimal(str(r.debit)) - Decimal(str(r.credit))
+            expenses.append({"code": r.code, "name": r.name, "amount": float(amt)})
+            total_expense += amt
+
+    return {
+        "revenues": revenues,
+        "expenses": expenses,
+        "total_revenue": float(total_revenue),
+        "total_expense": float(total_expense),
+        "net_profit": float(total_revenue - total_expense),
+    }
+
+
+@router.get("/accounting/balance-sheet")
+def get_balance_sheet(
+    property_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    rows = (
+        db.query(
+            HotelChartOfAccounts.code,
+            HotelChartOfAccounts.name,
+            HotelChartOfAccounts.account_type,
+            func.coalesce(func.sum(HotelJournalLine.debit), 0).label("debit"),
+            func.coalesce(func.sum(HotelJournalLine.credit), 0).label("credit"),
+        )
+        .outerjoin(HotelJournalLine, HotelJournalLine.account_id == HotelChartOfAccounts.id)
+        .filter(
+            HotelChartOfAccounts.property_id == property_id,
+            HotelChartOfAccounts.account_type.in_(["Asset", "Liability", "Equity"]),
+        )
+        .group_by(HotelChartOfAccounts.id)
+        .all()
+    )
+    assets, liabilities, equity = [], [], []
+    for r in rows:
+        if r.account_type == "Asset":
+            assets.append({"code": r.code, "name": r.name, "balance": float(Decimal(str(r.debit)) - Decimal(str(r.credit)))})
+        elif r.account_type == "Liability":
+            liabilities.append({"code": r.code, "name": r.name, "balance": float(Decimal(str(r.credit)) - Decimal(str(r.debit)))})
+        else:
+            equity.append({"code": r.code, "name": r.name, "balance": float(Decimal(str(r.credit)) - Decimal(str(r.debit)))})
+    return {"assets": assets, "liabilities": liabilities, "equity": equity}
+
+
+@router.get("/accounting/general-ledger")
+def get_general_ledger(
+    property_id: UUID,
+    account_id: Optional[UUID] = None,
+    cost_centre: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    q = (
+        db.query(
+            HotelJournalEntry.entry_date,
+            HotelJournalEntry.reference_type,
+            HotelJournalEntry.reference_id,
+            HotelJournalEntry.narration,
+            HotelChartOfAccounts.code.label("account_code"),
+            HotelChartOfAccounts.name.label("account_name"),
+            HotelJournalLine.cost_centre,
+            HotelJournalLine.debit,
+            HotelJournalLine.credit,
+        )
+        .join(HotelJournalLine, HotelJournalLine.journal_entry_id == HotelJournalEntry.id)
+        .join(HotelChartOfAccounts, HotelChartOfAccounts.id == HotelJournalLine.account_id)
+        .filter(HotelJournalEntry.property_id == property_id)
+    )
+    if account_id:
+        q = q.filter(HotelJournalLine.account_id == account_id)
+    if cost_centre:
+        q = q.filter(HotelJournalLine.cost_centre == cost_centre)
+
+    rows = q.order_by(HotelJournalEntry.entry_date.desc(), HotelJournalEntry.created_at.desc()).limit(200).all()
+    return [dict(r._mapping) for r in rows]
+
+
+@router.get("/accounting/guest-ledger")
+def get_guest_ledger(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    from models.hotel_reservation import HotelFolio
+    folios = (
+        db.query(HotelFolio)
+        .filter(HotelFolio.property_id == property_id, HotelFolio.balance_due > 0)
+        .order_by(HotelFolio.created_at.desc())
+        .all()
+    )
+    return folios
+
+
+@router.get("/accounting/supplier-ledger")
+def get_supplier_ledger(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return db.query(HotelVendor).filter(HotelVendor.property_id == property_id).all()
+
+
+@router.get("/accounting/tax-report")
+def get_tax_report(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    from models.hotel_reservation import HotelFolio
+    rows = (
+        db.query(
+            HotelFolioItem.source_module,
+            func.coalesce(func.sum(HotelFolioItem.amount), 0).label("taxable_amount"),
+            func.coalesce(func.sum(HotelFolioItem.cgst), 0).label("cgst"),
+            func.coalesce(func.sum(HotelFolioItem.sgst), 0).label("sgst"),
+            func.coalesce(func.sum(HotelFolioItem.tax_amount), 0).label("total_tax"),
+        )
+        .join(HotelFolio, HotelFolio.id == HotelFolioItem.folio_id)
+        .filter(HotelFolio.property_id == property_id)
+        .group_by(HotelFolioItem.source_module)
+        .all()
+    )
+    return [dict(r._mapping) for r in rows]
+
+
+@router.post("/accounting/day-close")
+def run_day_close(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    from models.hotel_reservation import HotelFolio, HotelPayment
+    today = date.today()
+    collections = (
+        db.query(HotelPayment.mode, func.coalesce(func.sum(HotelPayment.amount), 0).label("total"))
+        .join(HotelFolio, HotelFolio.id == HotelPayment.folio_id)
+        .filter(HotelFolio.property_id == property_id, func.date(HotelPayment.paid_at) == today)
+        .group_by(HotelPayment.mode)
+        .all()
+    )
+    return {
+        "date": str(today),
+        "property_id": str(property_id),
+        "collections_by_mode": [{"mode": m, "total": float(t)} for m, t in collections],
+        "status": "Closed",
+    }

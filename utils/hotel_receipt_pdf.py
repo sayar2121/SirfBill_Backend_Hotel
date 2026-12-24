@@ -15,21 +15,33 @@ def generate_reservation_receipt_pdf(prop, guest, reservation, folio, room_lines
     filename = f"receipt_{reservation.booking_code}_{uuid.uuid4().hex[:6]}.pdf"
     file_path = os.path.join(receipts_dir, filename)
 
-    doc = SimpleDocTemplate(file_path, pagesize=A4, rightMargin=36, leftMargin=36, topMargin=36, bottomMargin=36)
+    doc = SimpleDocTemplate(file_path, pagesize=A4, rightMargin=36, leftMargin=36, topMargin=32, bottomMargin=32)
     styles = getSampleStyleSheet()
-    title_style = ParagraphStyle("ReceiptTitle", parent=styles["Heading1"], alignment=1, fontSize=16, spaceAfter=4)
-    subtitle_style = ParagraphStyle("ReceiptSub", parent=styles["Normal"], alignment=1, fontSize=9, textColor=colors.grey)
-    section_style = ParagraphStyle("SectionHead", parent=styles["Heading3"], fontSize=11, spaceBefore=10, spaceAfter=6)
+    navy = colors.HexColor("#0F172A")
+    accent_gold = colors.HexColor("#D97706")
+    title_style = ParagraphStyle("ReceiptTitle", parent=styles["Heading1"], alignment=1, fontSize=18, textColor=colors.white, spaceAfter=2)
+    subtitle_style = ParagraphStyle("ReceiptSub", parent=styles["Normal"], alignment=1, fontSize=8.5, textColor=colors.HexColor("#CBD5E1"))
+    section_style = ParagraphStyle("SectionHead", parent=styles["Heading3"], fontSize=10.5, textColor=navy, spaceBefore=12, spaceAfter=6)
     normal = styles["Normal"]
 
     elements = []
-    elements.append(Paragraph(f"<b>{prop.name}</b>", title_style))
-    prop_meta = " | ".join(filter(None, [prop.address, prop.city, prop.state, f"Phone: {prop.phone}" if prop.phone else None, f"GSTIN: {prop.gstin}" if prop.gstin else None]))
+    prop_meta = "  •  ".join(filter(None, [prop.address, prop.city, prop.state, f"Ph: {prop.phone}" if prop.phone else None, f"GSTIN: {prop.gstin}" if prop.gstin else None]))
+    banner_rows = [[Paragraph(f"<b>{prop.name}</b>", title_style)]]
     if prop_meta:
-        elements.append(Paragraph(prop_meta, subtitle_style))
-    elements.append(Spacer(1, 0.18 * inch))
-    elements.append(Paragraph("<b>RESERVATION &amp; PAYMENT RECEIPT</b>", ParagraphStyle("SubH", parent=styles["Heading2"], alignment=1, fontSize=12)))
-    elements.append(Spacer(1, 0.15 * inch))
+        banner_rows.append([Paragraph(prop_meta, subtitle_style)])
+    banner = Table(banner_rows, colWidths=[7.2 * inch])
+    banner.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), navy),
+        ("TOPPADDING", (0, 0), (-1, 0), 14),
+        ("BOTTOMPADDING", (0, -1), (-1, -1), 14),
+        ("LEFTPADDING", (0, 0), (-1, -1), 16),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 16),
+        ("LINEBELOW", (0, -1), (-1, -1), 3, accent_gold),
+    ]))
+    elements.append(banner)
+    elements.append(Spacer(1, 0.14 * inch))
+    elements.append(Paragraph("<b>RESERVATION &amp; PAYMENT RECEIPT</b>", ParagraphStyle("SubH", parent=styles["Heading2"], alignment=1, fontSize=11.5, textColor=navy)))
+    elements.append(Spacer(1, 0.12 * inch))
 
     meta_rows = [
         ["Booking Code:", reservation.booking_code, "Folio Number:", folio.folio_number if folio else "N/A"],
@@ -126,8 +138,19 @@ def generate_reservation_receipt_pdf(prop, guest, reservation, folio, room_lines
         ]))
         elements.append(pay_table)
 
-    elements.append(Spacer(1, 0.25 * inch))
-    elements.append(Paragraph("Thank you for choosing us. This is a computer-generated receipt.", subtitle_style))
+    elements.append(Spacer(1, 0.35 * inch))
+    sig_table = Table([["Guest Signature", "Authorized Signatory / Front Desk"]], colWidths=[3.6 * inch, 3.6 * inch])
+    sig_table.setStyle(TableStyle([
+        ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#475569")),
+        ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+        ("LINEABOVE", (0, 0), (0, 0), 0.6, colors.HexColor("#CBD5E1")),
+        ("LINEABOVE", (1, 0), (1, 0), 0.6, colors.HexColor("#CBD5E1")),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+    ]))
+    elements.append(sig_table)
+    elements.append(Spacer(1, 0.18 * inch))
+    elements.append(Paragraph("Thank you for choosing us! Powered by SirfBill Hotel • Computer-generated receipt.", ParagraphStyle("FooterNote", parent=styles["Normal"], alignment=1, fontSize=8, textColor=colors.HexColor("#475569"))))
 
     doc.build(elements)
     return f"/uploads/receipts/{filename}"
