@@ -1281,6 +1281,12 @@ def upgrade() -> None:
         op.execute("ALTER TABLE tenant_subscriptions ADD COLUMN IF NOT EXISTS building_id UUID REFERENCES hotel_buildings(id) ON DELETE SET NULL;")
         op.execute("CREATE INDEX IF NOT EXISTS ix_tenant_subscriptions_building_id ON tenant_subscriptions(building_id);")
 
+    if 'hotel_buildings' in existing_tables:
+        op.execute("ALTER TABLE hotel_buildings ADD COLUMN IF NOT EXISTS profile_image_url TEXT;")
+        op.execute("ALTER TABLE hotel_buildings ADD COLUMN IF NOT EXISTS photos JSONB DEFAULT '[]'::jsonb;")
+        op.execute("ALTER TABLE hotel_buildings DROP COLUMN IF EXISTS has_parking;")
+        op.execute("ALTER TABLE hotel_buildings DROP COLUMN IF EXISTS has_elevator;")
+
 
 def downgrade() -> None:
     conn = op.get_bind()
