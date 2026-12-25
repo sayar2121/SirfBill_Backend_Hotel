@@ -174,24 +174,41 @@ class HotelInventoryItem(Base):
     __tablename__ = "hotel_inventory_items"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    store_id = Column(UUID(as_uuid=True), ForeignKey("hotel_inventory_stores.id", ondelete="SET NULL"), nullable=True, index=True)
     store_name = Column(String(120), nullable=False, default="Main Store")
     department = Column(String(60), nullable=False, default="General")
+    item_code = Column(String(40), nullable=True, index=True)
     name = Column(String(150), nullable=False)
     category = Column(String(60), nullable=False)  # Linen, Toiletries, Food, Beverage, Maintenance
     unit = Column(String(20), default="pcs")
     current_stock = Column(Numeric(12, 3), default=0)
     min_stock_alert = Column(Numeric(12, 3), default=0)
+    unit_cost = Column(Numeric(12, 2), default=0)
+    batch_number = Column(String(80), nullable=True)
+    expiry_date = Column(Date, nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class HotelStockLedger(Base):
     __tablename__ = "hotel_stock_ledger"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=True, index=True)
+    store_id = Column(UUID(as_uuid=True), ForeignKey("hotel_inventory_stores.id", ondelete="SET NULL"), nullable=True, index=True)
     item_id = Column(UUID(as_uuid=True), ForeignKey("hotel_inventory_items.id", ondelete="CASCADE"), nullable=False, index=True)
-    movement_type = Column(String(30), nullable=False)  # StockIn, StockOut, Transfer, Wastage, Audit
+    movement_type = Column(String(30), nullable=False)  # IN, OUT, StockIn, StockOut, Transfer, Wastage, Audit, Adjustment, Consumption
     quantity = Column(Numeric(12, 3), nullable=False)
+    unit_cost = Column(Numeric(12, 2), nullable=True)
     reference = Column(String(100), nullable=True)
+    reference_no = Column(String(100), nullable=True)
+    department = Column(String(80), nullable=True)
+    notes = Column(Text, nullable=True)
+    performed_by = Column(UUID(as_uuid=True), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -199,21 +216,38 @@ class HotelVendor(Base):
     __tablename__ = "hotel_vendors"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    vendor_code = Column(String(40), nullable=True, index=True)
     name = Column(String(150), nullable=False)
     phone = Column(String(30))
+    email = Column(String(150), nullable=True)
     gstin = Column(String(20))
+    address = Column(Text, nullable=True)
+    category = Column(String(80), nullable=True)
+    payment_terms = Column(String(80), nullable=True)
+    opening_balance = Column(Numeric(14, 2), default=0)
     outstanding_balance = Column(Numeric(14, 2), default=0)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class HotelPurchaseOrder(Base):
     __tablename__ = "hotel_purchase_orders"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
     vendor_id = Column(UUID(as_uuid=True), ForeignKey("hotel_vendors.id", ondelete="RESTRICT"), nullable=False, index=True)
+    requisition_id = Column(UUID(as_uuid=True), ForeignKey("hotel_purchase_requisitions.id", ondelete="SET NULL"), nullable=True, index=True)
+    store_id = Column(UUID(as_uuid=True), ForeignKey("hotel_inventory_stores.id", ondelete="SET NULL"), nullable=True, index=True)
     po_number = Column(String(40), unique=True, nullable=False)
+    order_date = Column(Date, default=date.today)
+    expected_date = Column(Date, nullable=True)
     total_amount = Column(Numeric(14, 2), default=0)
-    status = Column(String(30), default="Requisition")  # Requisition, Approved, Ordered, GRNReceived, Invoiced, Paid
+    status = Column(String(30), default="Draft")  # Draft, Sent, Partial, Received, Cancelled
     items = Column(JSONB, default=list)
+    notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

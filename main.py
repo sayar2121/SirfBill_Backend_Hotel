@@ -671,6 +671,41 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS rating NUMERIC(3, 2);"))
         conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS performance_notes TEXT;"))
         conn.execute(sa.text("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS gender VARCHAR(20) DEFAULT 'Male';"))
+        # Multi-Store Inventory & Purchase extensions
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS tenant_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS store_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS item_code VARCHAR(40);"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS unit_cost NUMERIC(12, 2) DEFAULT 0;"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS batch_number VARCHAR(80);"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS expiry_date DATE;"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();"))
+        conn.execute(sa.text("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS tenant_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS property_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS store_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS unit_cost NUMERIC(12, 2);"))
+        conn.execute(sa.text("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS reference_no VARCHAR(100);"))
+        conn.execute(sa.text("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS department VARCHAR(80);"))
+        conn.execute(sa.text("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS notes TEXT;"))
+        conn.execute(sa.text("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS performed_by UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS tenant_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS vendor_code VARCHAR(40);"))
+        conn.execute(sa.text("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS email VARCHAR(150);"))
+        conn.execute(sa.text("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS address TEXT;"))
+        conn.execute(sa.text("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS category VARCHAR(80);"))
+        conn.execute(sa.text("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS payment_terms VARCHAR(80);"))
+        conn.execute(sa.text("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS opening_balance NUMERIC(14, 2) DEFAULT 0;"))
+        conn.execute(sa.text("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;"))
+        conn.execute(sa.text("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();"))
+        conn.execute(sa.text("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();"))
+        conn.execute(sa.text("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS tenant_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS requisition_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS store_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS order_date DATE DEFAULT CURRENT_DATE;"))
+        conn.execute(sa.text("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS expected_date DATE;"))
+        conn.execute(sa.text("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS notes TEXT;"))
+        conn.execute(sa.text("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();"))
 
 except Exception as e:
     print(f"Schema startup migration note: {e}")
@@ -877,6 +912,8 @@ from routes.hotel_reservations import router as hotel_reservations_router
 from routes.hotel_staff import router as hotel_staff_router
 from routes.hotel_pricing import router as hotel_pricing_router
 from routes.hotel_subscriptions import router as hotel_subscriptions_router
+from routes.hotel_inventory import router as hotel_inventory_router
+from routes.hotel_purchase import router as hotel_purchase_router
 
 app.include_router(service_plans_router)
 app.include_router(restaurant_subscriptions_router)
@@ -888,6 +925,8 @@ app.include_router(hotel_reservations_router)
 app.include_router(hotel_staff_router)
 app.include_router(hotel_pricing_router)
 app.include_router(hotel_subscriptions_router)
+app.include_router(hotel_inventory_router)
+app.include_router(hotel_purchase_router)
 
 @app.get("/health")
 def health_check():

@@ -69,4 +69,22 @@ from .hotel_finance import (
     HotelVendor,
     HotelPurchaseOrder,
 )
+from .hotel_inventory import (
+    HotelInventoryStore,
+    HotelInventoryUnit,
+    HotelInventoryCategory,
+    HotelInventoryTransfer,
+    HotelInventoryAdjustment,
+    HotelInventoryBatch,
+    HotelInventoryWastage,
+    HotelInventoryAudit,
+    HotelInventoryConsumption,
+)
+from .hotel_purchase import (
+    HotelPurchaseRequisition,
+    HotelPurchaseGRN,
+    HotelPurchaseInvoice,
+    HotelSupplierPayment,
+    HotelPurchaseReturn,
+)
 from .hotel_property import HotelAmenity

@@ -1112,55 +1112,7 @@ def delete_event_booking(booking_id: UUID, db: Session = Depends(get_db), curren
     return None
 
 
-# --- 3. Inventory & Purchase (Modules 10, 11) ---
-@router.post("/inventory/items", status_code=status.HTTP_201_CREATED)
-def create_inventory_item(payload: InventoryItemCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    item = HotelInventoryItem(**payload.model_dump())
-    db.add(item)
-    db.commit()
-    db.refresh(item)
-    return item
-
-
-@router.post("/inventory/movements", status_code=status.HTTP_201_CREATED)
-def record_stock_movement(payload: StockMovementCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    item = db.query(HotelInventoryItem).filter(HotelInventoryItem.id == payload.item_id).first()
-    if not item:
-        raise HTTPException(status_code=404, detail="Inventory item not found")
-
-    if payload.movement_type == "StockIn":
-        item.current_stock += payload.quantity
-    elif payload.movement_type in ("StockOut", "Wastage"):
-        item.current_stock -= payload.quantity
-
-    ledger = HotelStockLedger(**payload.model_dump())
-    db.add(ledger)
-    db.commit()
-    return {"item_id": item.id, "current_stock": item.current_stock}
-
-
-@router.post("/purchase/vendors", status_code=status.HTTP_201_CREATED)
-def create_vendor(payload: VendorCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    v = HotelVendor(**payload.model_dump())
-    db.add(v)
-    db.commit()
-    db.refresh(v)
-    return v
-
-
-@router.post("/purchase/orders", status_code=status.HTTP_201_CREATED)
-def create_purchase_order(payload: PurchaseOrderCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    po = HotelPurchaseOrder(
-        **payload.model_dump(),
-        po_number=f"PO-{uuid.uuid4().hex[:8].upper()}",
-    )
-    db.add(po)
-    db.commit()
-    db.refresh(po)
-    return po
-
-
-# --- 4. Reports & Analytics (Module 17) ---
+# --- 3. Reports & Analytics (Module 17) ---
 @router.get("/reports/summary")
 def get_hotel_reports_summary(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     total_rooms = db.query(func.count(HotelRoom.id)).filter(HotelRoom.property_id == property_id, HotelRoom.is_active == True).scalar() or 0
