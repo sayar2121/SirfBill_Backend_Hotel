@@ -597,16 +597,14 @@ def _execute_transfer_stock_movement(db: Session, t: HotelInventoryTransfer, pro
         raise HTTPException(status_code=404, detail="Destination store not found")
 
     src_item.current_stock = src_stock - qty
-    dest_item = (
-        db.query(HotelInventoryItem)
-        .filter(
-            HotelInventoryItem.property_id == t.property_id,
-            HotelInventoryItem.store_id == t.to_store_id,
-            HotelInventoryItem.name == src_item.name,
-        )
-        .with_for_update()
-        .first()
+    dest_q = db.query(HotelInventoryItem).filter(
+        HotelInventoryItem.property_id == t.property_id,
+        HotelInventoryItem.store_id == t.to_store_id,
+        HotelInventoryItem.name == src_item.name,
     )
+    if t.to_building_id is not None:
+        dest_q = dest_q.filter(HotelInventoryItem.building_id == t.to_building_id)
+    dest_item = dest_q.with_for_update().first()
     if dest_item:
         dest_item.current_stock = Decimal(str(dest_item.current_stock or 0)) + qty
     else:
@@ -671,10 +669,23 @@ def list_transfers(property_id: UUID, db: Session = Depends(get_db), current_use
 @router.post("/transfers", status_code=status.HTTP_201_CREATED)
 def create_transfer(payload: StockTransferCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     prop = _verify_property(db, payload.property_id, current_user)
-    if payload.from_store_id == payload.to_store_id:
+    is_cross_building_same_store = (
+        payload.transfer_type == "InterBuilding"
+        and payload.from_building_id is not None
+        and payload.to_building_id is not None
+        and payload.from_building_id != payload.to_building_id
+    )
+    if payload.from_store_id == payload.to_store_id and not is_cross_building_same_store:
         raise HTTPException(status_code=400, detail="Source and destination stores must be different")
 
-    final_status = payload.status or ("Received" if payload.request_type == "Transfer" else "Requested")
+    if payload.status:
+        final_status = payload.status
+    elif payload.request_type == "Request":
+        final_status = "Requested"
+    elif payload.transfer_type == "InterBuilding":
+        final_status = "Initiated"
+    else:
+        final_status = "Received"
     transfer = HotelInventoryTransfer(
         tenant_id=_tenant_id(prop, current_user),
         property_id=payload.property_id,

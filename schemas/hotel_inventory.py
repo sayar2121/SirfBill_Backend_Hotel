@@ -111,12 +111,12 @@ class StockTransferCreate(BaseModel):
     transport_person_name: Optional[str] = None
     transport_person_phone: Optional[str] = None
     vehicle_no: Optional[str] = None
-    status: Optional[Literal["Requested", "Approved", "Dispatched", "Received", "Rejected"]] = None
+    status: Optional[Literal["Initiated", "Requested", "Approved", "Dispatched", "Received", "Rejected"]] = None
     notes: Optional[str] = None
 
 
 class StockTransferStatusUpdate(BaseModel):
-    status: Literal["Approved", "Dispatched", "Received", "Rejected"]
+    status: Literal["Initiated", "Approved", "Dispatched", "Received", "Rejected"]
     transport_staff_id: Optional[UUID] = None
     transport_person_name: Optional[str] = None
     transport_person_phone: Optional[str] = None
