@@ -52,6 +52,7 @@ class RequisitionItemInput(BaseModel):
 
 class RequisitionCreate(BaseModel):
     property_id: UUID
+    building_id: Optional[UUID] = None
     department: str
     store_id: Optional[UUID] = None
     requested_by: Optional[str] = None
@@ -76,6 +77,7 @@ class POItemInput(BaseModel):
 
 class PurchaseOrderCreate(BaseModel):
     property_id: UUID
+    building_id: Optional[UUID] = None
     vendor_id: UUID
     requisition_id: Optional[UUID] = None
     store_id: Optional[UUID] = None
@@ -110,6 +112,7 @@ class GRNItemInput(BaseModel):
 
 class GRNCreate(BaseModel):
     property_id: UUID
+    building_id: Optional[UUID] = None
     po_id: Optional[UUID] = None
     vendor_id: UUID
     store_id: UUID
@@ -127,6 +130,7 @@ class GRNCreate(BaseModel):
 
 class PurchaseInvoiceCreate(BaseModel):
     property_id: UUID
+    building_id: Optional[UUID] = None
     vendor_id: UUID
     po_id: Optional[UUID] = None
     grn_id: Optional[UUID] = None
@@ -141,6 +145,7 @@ class PurchaseInvoiceCreate(BaseModel):
 
 class SupplierPaymentCreate(BaseModel):
     property_id: UUID
+    building_id: Optional[UUID] = None
     vendor_id: UUID
     invoice_id: Optional[UUID] = None
     amount: Decimal = Field(..., gt=Decimal("0"))
@@ -159,6 +164,7 @@ class ReturnItemInput(BaseModel):
 
 class PurchaseReturnCreate(BaseModel):
     property_id: UUID
+    building_id: Optional[UUID] = None
     vendor_id: UUID
     grn_id: Optional[UUID] = None
     store_id: UUID

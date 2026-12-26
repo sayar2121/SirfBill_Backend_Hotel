@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from dependencies import get_current_user
+from dependencies import assert_building_access, get_current_user, resolve_effective_building_id
 from utils.hotel_po_pdf import generate_po_pdf, send_po_email_with_pdf
 from models.database import get_db
 from models.user import User
@@ -116,12 +116,16 @@ def delete_vendor(vendor_id: UUID, db: Session = Depends(get_db), current_user: 
 @router.get("/requisitions")
 def list_requisitions(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     status_filter: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelPurchaseRequisition).filter(HotelPurchaseRequisition.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelPurchaseRequisition.building_id == eff_b_id)
     if status_filter:
         q = q.filter(HotelPurchaseRequisition.status == status_filter)
     return q.order_by(HotelPurchaseRequisition.created_at.desc()).all()
@@ -130,6 +134,7 @@ def list_requisitions(
 @router.post("/requisitions", status_code=status.HTTP_201_CREATED)
 def create_requisition(payload: RequisitionCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     prop = _verify_property(db, payload.property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, payload.building_id)
     items_json = [
         {
             "item_id": str(it.item_id) if it.item_id else None,
@@ -143,6 +148,7 @@ def create_requisition(payload: RequisitionCreate, db: Session = Depends(get_db)
     req = HotelPurchaseRequisition(
         tenant_id=_tenant_id(prop, current_user),
         property_id=payload.property_id,
+        building_id=eff_b_id,
         req_number=f"REQ-{uuid.uuid4().hex[:8].upper()}",
         department=payload.department,
         store_id=payload.store_id,
@@ -177,13 +183,17 @@ def decide_requisition(req_id: UUID, payload: RequisitionDecision, db: Session =
 @router.get("/orders")
 def list_purchase_orders(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     status_filter: Optional[str] = None,
     vendor_id: Optional[UUID] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelPurchaseOrder).filter(HotelPurchaseOrder.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelPurchaseOrder.building_id == eff_b_id)
     if status_filter:
         q = q.filter(HotelPurchaseOrder.status == status_filter)
     if vendor_id:
@@ -194,6 +204,7 @@ def list_purchase_orders(
 @router.post("/orders", status_code=status.HTTP_201_CREATED)
 def create_purchase_order(payload: PurchaseOrderCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     prop = _verify_property(db, payload.property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, payload.building_id)
     vendor = db.query(HotelVendor).filter(HotelVendor.id == payload.vendor_id).first()
     if not vendor:
         raise HTTPException(status_code=404, detail="Vendor not found")
@@ -216,6 +227,7 @@ def create_purchase_order(payload: PurchaseOrderCreate, db: Session = Depends(ge
     po = HotelPurchaseOrder(
         tenant_id=_tenant_id(prop, current_user),
         property_id=payload.property_id,
+        building_id=eff_b_id,
         vendor_id=payload.vendor_id,
         requisition_id=payload.requisition_id,
         store_id=payload.store_id,
@@ -313,18 +325,29 @@ def update_purchase_order(po_id: UUID, payload: PurchaseOrderUpdate, db: Session
 
 # --- 4. Goods Received Note (GRN) ---
 @router.get("/grns")
-def list_grns(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_grns(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     _verify_property(db, property_id, current_user)
-    return db.query(HotelPurchaseGRN).filter(HotelPurchaseGRN.property_id == property_id).order_by(HotelPurchaseGRN.created_at.desc()).all()
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
+    q = db.query(HotelPurchaseGRN).filter(HotelPurchaseGRN.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelPurchaseGRN.building_id == eff_b_id)
+    return q.order_by(HotelPurchaseGRN.created_at.desc()).all()
 
 
 @router.post("/grns", status_code=status.HTTP_201_CREATED)
 def create_grn(payload: GRNCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     prop = _verify_property(db, payload.property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, payload.building_id)
     tenant = _tenant_id(prop, current_user)
     store = db.query(HotelInventoryStore).filter(HotelInventoryStore.id == payload.store_id).first()
     if not store:
         raise HTTPException(status_code=404, detail="Store not found")
+    assert_building_access(db, current_user, store.building_id)
 
     grn_id = uuid.uuid4()
     grn_number = f"GRN-{uuid.uuid4().hex[:8].upper()}"
@@ -429,7 +452,9 @@ def create_grn(payload: GRNCreate, db: Session = Depends(get_db), current_user: 
 
     grn = HotelPurchaseGRN(
         id=grn_id,
+        tenant_id=tenant,
         property_id=payload.property_id,
+        building_id=eff_b_id or store.building_id,
         grn_number=grn_number,
         po_id=payload.po_id,
         vendor_id=payload.vendor_id,
@@ -502,9 +527,18 @@ async def upload_grn_invoice_file(
 
 # --- 5. Purchase Invoices ---
 @router.get("/invoices")
-def list_invoices(property_id: UUID, vendor_id: Optional[UUID] = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_invoices(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    vendor_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelPurchaseInvoice).filter(HotelPurchaseInvoice.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelPurchaseInvoice.building_id == eff_b_id)
     if vendor_id:
         q = q.filter(HotelPurchaseInvoice.vendor_id == vendor_id)
     return q.order_by(HotelPurchaseInvoice.invoice_date.desc(), HotelPurchaseInvoice.created_at.desc()).all()
@@ -513,6 +547,7 @@ def list_invoices(property_id: UUID, vendor_id: Optional[UUID] = None, db: Sessi
 @router.post("/invoices", status_code=status.HTTP_201_CREATED)
 def create_invoice(payload: PurchaseInvoiceCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     prop = _verify_property(db, payload.property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, payload.building_id)
     vendor = db.query(HotelVendor).filter(HotelVendor.id == payload.vendor_id).with_for_update().first()
     if not vendor:
         raise HTTPException(status_code=404, detail="Vendor not found")
@@ -524,6 +559,7 @@ def create_invoice(payload: PurchaseInvoiceCreate, db: Session = Depends(get_db)
     inv = HotelPurchaseInvoice(
         tenant_id=_tenant_id(prop, current_user),
         property_id=payload.property_id,
+        building_id=eff_b_id,
         vendor_id=payload.vendor_id,
         po_id=payload.po_id,
         grn_id=payload.grn_id,
@@ -546,9 +582,18 @@ def create_invoice(payload: PurchaseInvoiceCreate, db: Session = Depends(get_db)
 
 # --- 6. Supplier Payments ---
 @router.get("/payments")
-def list_supplier_payments(property_id: UUID, vendor_id: Optional[UUID] = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_supplier_payments(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    vendor_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelSupplierPayment).filter(HotelSupplierPayment.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelSupplierPayment.building_id == eff_b_id)
     if vendor_id:
         q = q.filter(HotelSupplierPayment.vendor_id == vendor_id)
     return q.order_by(HotelSupplierPayment.payment_date.desc(), HotelSupplierPayment.created_at.desc()).all()
@@ -557,6 +602,7 @@ def list_supplier_payments(property_id: UUID, vendor_id: Optional[UUID] = None, 
 @router.post("/payments", status_code=status.HTTP_201_CREATED)
 def record_supplier_payment(payload: SupplierPaymentCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     prop = _verify_property(db, payload.property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, payload.building_id)
     vendor = db.query(HotelVendor).filter(HotelVendor.id == payload.vendor_id).with_for_update().first()
     if not vendor:
         raise HTTPException(status_code=404, detail="Vendor not found")
@@ -574,6 +620,7 @@ def record_supplier_payment(payload: SupplierPaymentCreate, db: Session = Depend
     pay = HotelSupplierPayment(
         tenant_id=_tenant_id(prop, current_user),
         property_id=payload.property_id,
+        building_id=eff_b_id,
         vendor_id=payload.vendor_id,
         invoice_id=payload.invoice_id,
         payment_number=f"PAY-{uuid.uuid4().hex[:8].upper()}",
@@ -591,9 +638,18 @@ def record_supplier_payment(payload: SupplierPaymentCreate, db: Session = Depend
 
 # --- 7. Purchase Returns (Debit Note) ---
 @router.get("/returns")
-def list_returns(property_id: UUID, vendor_id: Optional[UUID] = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_returns(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    vendor_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelPurchaseReturn).filter(HotelPurchaseReturn.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelPurchaseReturn.building_id == eff_b_id)
     if vendor_id:
         q = q.filter(HotelPurchaseReturn.vendor_id == vendor_id)
     return q.order_by(HotelPurchaseReturn.created_at.desc()).all()
@@ -602,6 +658,7 @@ def list_returns(property_id: UUID, vendor_id: Optional[UUID] = None, db: Sessio
 @router.post("/returns", status_code=status.HTTP_201_CREATED)
 def create_purchase_return(payload: PurchaseReturnCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     prop = _verify_property(db, payload.property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, payload.building_id)
     tenant = _tenant_id(prop, current_user)
     vendor = db.query(HotelVendor).filter(HotelVendor.id == payload.vendor_id).with_for_update().first()
     if not vendor:
@@ -646,6 +703,7 @@ def create_purchase_return(payload: PurchaseReturnCreate, db: Session = Depends(
     ret = HotelPurchaseReturn(
         tenant_id=tenant,
         property_id=payload.property_id,
+        building_id=eff_b_id,
         return_number=ret_number,
         vendor_id=payload.vendor_id,
         grn_id=payload.grn_id,
@@ -742,13 +800,17 @@ def get_vendor_ledger(vendor_id: UUID, property_id: UUID, db: Session = Depends(
 @router.get("/analytics")
 def get_purchase_analytics(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     iq = db.query(HotelPurchaseInvoice).filter(HotelPurchaseInvoice.property_id == property_id)
+    if eff_b_id:
+        iq = iq.filter(HotelPurchaseInvoice.building_id == eff_b_id)
     if start_date:
         iq = iq.filter(HotelPurchaseInvoice.invoice_date >= start_date)
     if end_date:
@@ -778,18 +840,17 @@ def get_purchase_analytics(
         cat = (vendors[vid].category if vid in vendors and vendors[vid].category else "General")
         category_spend_map[cat] = round(category_spend_map.get(cat, 0.0) + amt, 2)
 
-    pending_pos = (
-        db.query(func.count(HotelPurchaseOrder.id))
-        .filter(HotelPurchaseOrder.property_id == property_id, HotelPurchaseOrder.status.in_(["Draft", "Sent", "Partial"]))
-        .scalar()
-        or 0
+    po_pending_q = db.query(func.count(HotelPurchaseOrder.id)).filter(
+        HotelPurchaseOrder.property_id == property_id, HotelPurchaseOrder.status.in_(["Draft", "Sent", "Partial"])
     )
-    pending_grns = (
-        db.query(func.count(HotelPurchaseOrder.id))
-        .filter(HotelPurchaseOrder.property_id == property_id, HotelPurchaseOrder.status.in_(["Sent", "Partial"]))
-        .scalar()
-        or 0
+    grn_pending_q = db.query(func.count(HotelPurchaseOrder.id)).filter(
+        HotelPurchaseOrder.property_id == property_id, HotelPurchaseOrder.status.in_(["Sent", "Partial"])
     )
+    if eff_b_id:
+        po_pending_q = po_pending_q.filter(HotelPurchaseOrder.building_id == eff_b_id)
+        grn_pending_q = grn_pending_q.filter(HotelPurchaseOrder.building_id == eff_b_id)
+    pending_pos = po_pending_q.scalar() or 0
+    pending_grns = grn_pending_q.scalar() or 0
     total_payables = (
         db.query(func.coalesce(func.sum(HotelVendor.outstanding_balance), 0))
         .filter(HotelVendor.property_id == property_id)

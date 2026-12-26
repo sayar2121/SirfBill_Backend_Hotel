@@ -253,6 +253,7 @@ class HotelPurchaseOrder(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
+    building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True, index=True)
     vendor_id = Column(UUID(as_uuid=True), ForeignKey("hotel_vendors.id", ondelete="RESTRICT"), nullable=False, index=True)
     requisition_id = Column(UUID(as_uuid=True), ForeignKey("hotel_purchase_requisitions.id", ondelete="SET NULL"), nullable=True, index=True)
     store_id = Column(UUID(as_uuid=True), ForeignKey("hotel_inventory_stores.id", ondelete="SET NULL"), nullable=True, index=True)

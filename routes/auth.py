@@ -414,20 +414,18 @@ def hotel_staff_login(request: HotelStaffLoginRequest, db: Session = Depends(get
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is deactivated")
     
-    # Generate JWT
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": str(user.id)}, expires_delta=access_token_expires
-    )
-    
     # Get property/building info
     property_name = None
     building_name = None
+    assigned_building_id = None
+    property_id = None
     if user.outlet_id:
         from models.hotel_property import HotelProperty, HotelBuilding
         # Check if outlet_id is a building
         building = db.query(HotelBuilding).filter(HotelBuilding.id == user.outlet_id).first()
         if building:
+            assigned_building_id = str(building.id)
+            property_id = str(building.property_id)
             building_name = building.name
             prop = db.query(HotelProperty).filter(HotelProperty.id == building.property_id).first()
             if prop:
@@ -436,8 +434,21 @@ def hotel_staff_login(request: HotelStaffLoginRequest, db: Session = Depends(get
             # Check if it's a property
             prop = db.query(HotelProperty).filter(HotelProperty.id == user.outlet_id).first()
             if prop:
+                property_id = str(prop.id)
                 property_name = prop.name
-    
+
+    # Generate JWT with role & assigned building context
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(
+        data={
+            "sub": str(user.id),
+            "role": user.role,
+            "building_id": assigned_building_id,
+            "assigned_building_id": assigned_building_id,
+        },
+        expires_delta=access_token_expires,
+    )
+
     return {
         "message": "Hotel staff login successful",
         "access_token": access_token,
@@ -448,6 +459,9 @@ def hotel_staff_login(request: HotelStaffLoginRequest, db: Session = Depends(get
         "phone": user.phone,
         "tenant_id": str(user.tenant_id) if user.tenant_id else None,
         "outlet_id": str(user.outlet_id) if user.outlet_id else None,
+        "property_id": property_id,
+        "building_id": assigned_building_id,
+        "assigned_building_id": assigned_building_id,
         "property_name": property_name,
         "building_name": building_name,
         "panel": request.panel

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from dependencies import get_current_user
+from dependencies import get_current_user, resolve_effective_building_id
 from models.database import get_db
 from models.user import User
 from models.hotel_property import HotelProperty, HotelRoom, HotelRoomCategory
@@ -666,6 +666,7 @@ def create_repeat_guest_reservation(payload: RepeatGuestReservationCreate, db: S
 @router.get("/")
 def list_reservations(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     q: Optional[str] = None,
     source: Optional[str] = None,
     status: Optional[str] = None,
@@ -682,7 +683,15 @@ def list_reservations(
     current_user: User = Depends(get_current_user),
 ):
     """List reservations with filters and server-side q search"""
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     query = db.query(HotelReservation).filter(HotelReservation.property_id == property_id)
+    if eff_b_id is not None:
+        bldg_res_ids = (
+            db.query(HotelReservationRoom.reservation_id)
+            .join(HotelRoom, HotelReservationRoom.room_id == HotelRoom.id)
+            .filter(HotelRoom.property_id == property_id, HotelRoom.building_id == eff_b_id)
+        )
+        query = query.filter(HotelReservation.id.in_(bldg_res_ids))
 
     if q and q.strip():
         term = f"%{q.strip()}%"

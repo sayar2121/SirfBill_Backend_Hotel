@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from dependencies import get_current_user
+from dependencies import get_current_user, resolve_effective_building_id
 from models.database import get_db
 from models.user import User
 from models.hotel_property import HotelBuilding, HotelProperty, HotelRoom
@@ -354,9 +354,10 @@ def list_banquet_halls(
     current_user: User = Depends(get_current_user),
 ):
     _sync_post_event_hall_statuses(db, property_id)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelBanquetHall).filter(HotelBanquetHall.property_id == property_id)
-    if building_id is not None:
-        q = q.filter(HotelBanquetHall.building_id == building_id)
+    if eff_b_id is not None:
+        q = q.filter(HotelBanquetHall.building_id == eff_b_id)
     if is_active is not None:
         q = q.filter(HotelBanquetHall.is_active == is_active)
     halls = q.order_by(HotelBanquetHall.name.asc()).all()
@@ -410,6 +411,7 @@ def list_available_banquet_halls(
     current_user: User = Depends(get_current_user),
 ):
     _sync_post_event_hall_statuses(db, property_id)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     end_dt = event_end_date or event_date
     if end_dt < event_date:
         raise HTTPException(status_code=400, detail="event_end_date must be on or after event_date")
@@ -431,8 +433,8 @@ def list_available_banquet_halls(
     )
     if event_date <= today:
         q = q.filter(~HotelBanquetHall.status.in_(HOUSEKEEPING_HOLD_STATUSES))
-    if building_id is not None:
-        q = q.filter(HotelBanquetHall.building_id == building_id)
+    if eff_b_id is not None:
+        q = q.filter(HotelBanquetHall.building_id == eff_b_id)
     if booked_hall_ids:
         q = q.filter(~HotelBanquetHall.id.in_(booked_hall_ids))
 
@@ -742,9 +744,10 @@ def list_event_bookings(
     current_user: User = Depends(get_current_user),
 ):
     _sync_post_event_hall_statuses(db, property_id)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     query = db.query(HotelEventBooking).filter(HotelEventBooking.property_id == property_id)
-    if building_id is not None:
-        query = query.filter(HotelEventBooking.building_id == building_id)
+    if eff_b_id is not None:
+        query = query.filter(HotelEventBooking.building_id == eff_b_id)
     if hall_id is not None:
         query = query.filter(HotelEventBooking.hall_id == hall_id)
     if event_type and event_type.strip().lower() != "all":

@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from sqlalchemy.orm import Session
 
-from dependencies import get_current_user
+from dependencies import assert_building_access, get_current_user, resolve_effective_building_id
 from utils.hotel_room_helper import effective_room_status, get_room_reservation_flags_map
 from models.database import get_db
 from models.user import User
@@ -83,9 +83,10 @@ def list_housekeeping_rooms(
     current_user: User = Depends(get_current_user),
 ):
     """List rooms for housekeeping with status, is_reserved, and next_reservation_date."""
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelRoom).filter(HotelRoom.property_id == property_id, HotelRoom.is_active == True)
-    if building_id is not None:
-        q = q.filter(HotelRoom.building_id == building_id)
+    if eff_b_id is not None:
+        q = q.filter(HotelRoom.building_id == eff_b_id)
     rooms = q.order_by(HotelRoom.floor_number, HotelRoom.room_number).all()
     room_flags = get_room_reservation_flags_map(db, [r.id for r in rooms])
     return [
@@ -108,11 +109,16 @@ def list_housekeeping_rooms(
 @router.get("/housekeeping/tasks")
 def list_housekeeping_tasks(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     status_filter: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelHousekeepingTask).filter(HotelHousekeepingTask.property_id == property_id)
+    if eff_b_id is not None:
+        bldg_room_ids = db.query(HotelRoom.id).filter(HotelRoom.property_id == property_id, HotelRoom.building_id == eff_b_id)
+        q = q.filter(HotelHousekeepingTask.room_id.in_(bldg_room_ids))
     if status_filter:
         q = q.filter(HotelHousekeepingTask.status == status_filter)
     return q.order_by(HotelHousekeepingTask.created_at.desc()).all()
@@ -381,11 +387,16 @@ def _parse_assigned_fields(assigned_to_val) -> tuple[Optional[UUID], Optional[st
 @router.get("/maintenance/tickets")
 def list_maintenance_tickets(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     status_filter: Optional[str] = Query(None, alias="status"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelMaintenanceTicket).filter(HotelMaintenanceTicket.property_id == property_id)
+    if eff_b_id is not None:
+        bldg_room_ids = db.query(HotelRoom.id).filter(HotelRoom.property_id == property_id, HotelRoom.building_id == eff_b_id)
+        q = q.filter(HotelMaintenanceTicket.room_id.in_(bldg_room_ids))
     if status_filter:
         q = q.filter(HotelMaintenanceTicket.status == status_filter)
     rows = q.order_by(HotelMaintenanceTicket.created_at.desc()).all()
@@ -406,8 +417,10 @@ async def create_maintenance_ticket(
     room = None
     if payload.room_id:
         room = db.query(HotelRoom).filter(HotelRoom.id == payload.room_id).first()
-        if room and not room_number:
-            room_number = room.room_number
+        if room:
+            assert_building_access(db, current_user, room.building_id)
+            if not room_number:
+                room_number = room.room_number
 
     issue_text = payload.issue or payload.description or payload.category
     previous_room_status = room.status if (block_room and room is not None) else None

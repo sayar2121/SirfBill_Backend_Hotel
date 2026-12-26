@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from dependencies import get_current_user
+from dependencies import assert_building_access, get_current_user, get_user_assigned_building_id, resolve_effective_building_id
 from models.database import get_db
 from models.user import User
 from models.hotel_property import HotelBuilding, HotelProperty
@@ -187,21 +187,42 @@ def _vendor_map(db: Session, property_id: UUID) -> dict[UUID, str]:
     return {v.id: v.name for v in vends}
 
 
+def _building_store_ids(db: Session, property_id: UUID, building_id: UUID) -> list[UUID]:
+    return [
+        s[0]
+        for s in db.query(HotelInventoryStore.id)
+        .filter(HotelInventoryStore.property_id == property_id, HotelInventoryStore.building_id == building_id)
+        .all()
+    ]
+
+
+def _filter_items_by_building(iq, db: Session, property_id: UUID, eff_b_id: Optional[UUID]):
+    if not eff_b_id:
+        return iq
+    s_ids = _building_store_ids(db, property_id, eff_b_id)
+    if s_ids:
+        return iq.filter(or_(HotelInventoryItem.building_id == eff_b_id, HotelInventoryItem.store_id.in_(s_ids)))
+    return iq.filter(HotelInventoryItem.building_id == eff_b_id)
+
+
 # --- 1. KPIs ---
 @router.get("/stats")
 def get_inventory_stats(
     property_id: UUID,
     store_id: Optional[UUID] = None,
+    building_id: Optional[UUID] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     prop = _verify_property(db, property_id, current_user)
     _ensure_default_stores(db, property_id, _tenant_id(prop, current_user))
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
 
     iq = db.query(HotelInventoryItem).filter(
         HotelInventoryItem.property_id == property_id,
         or_(HotelInventoryItem.is_active == True, HotelInventoryItem.is_active.is_(None)),
     )
+    iq = _filter_items_by_building(iq, db, property_id, eff_b_id)
     if store_id:
         iq = iq.filter(HotelInventoryItem.store_id == store_id)
     items = iq.all()
@@ -217,20 +238,23 @@ def get_inventory_stats(
             low_stock_alerts += 1
         total_valuation += stock * cost
 
-    active_stores = (
-        db.query(func.count(HotelInventoryStore.id))
-        .filter(HotelInventoryStore.property_id == property_id, HotelInventoryStore.is_active == True)
-        .scalar()
-        or 0
+    sq = db.query(func.count(HotelInventoryStore.id)).filter(
+        HotelInventoryStore.property_id == property_id, HotelInventoryStore.is_active == True
     )
+    if eff_b_id:
+        sq = sq.filter(HotelInventoryStore.building_id == eff_b_id)
+    active_stores = sq.scalar() or 0
 
     soon_cutoff = date.today() + timedelta(days=30)
+    b_store_ids = _building_store_ids(db, property_id, eff_b_id) if eff_b_id else None
     bq = db.query(func.count(HotelInventoryBatch.id)).filter(
         HotelInventoryBatch.property_id == property_id,
         HotelInventoryBatch.expiry_date.isnot(None),
         HotelInventoryBatch.expiry_date <= soon_cutoff,
         HotelInventoryBatch.quantity > 0,
     )
+    if eff_b_id:
+        bq = bq.filter(HotelInventoryBatch.store_id.in_(b_store_ids or []))
     if store_id:
         bq = bq.filter(HotelInventoryBatch.store_id == store_id)
     expiring_batches = bq.scalar() or 0
@@ -241,6 +265,7 @@ def get_inventory_stats(
         HotelInventoryItem.expiry_date <= soon_cutoff,
         HotelInventoryItem.current_stock > 0,
     )
+    item_exp_q = _filter_items_by_building(item_exp_q, db, property_id, eff_b_id)
     if store_id:
         item_exp_q = item_exp_q.filter(HotelInventoryItem.store_id == store_id)
     expiring_items = item_exp_q.scalar() or 0
@@ -256,21 +281,28 @@ def get_inventory_stats(
 
 # --- 2. Stores ---
 @router.get("/stores")
-def list_stores(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_stores(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     prop = _verify_property(db, property_id, current_user)
     _ensure_default_stores(db, property_id, _tenant_id(prop, current_user))
-    return (
-        db.query(HotelInventoryStore)
-        .filter(HotelInventoryStore.property_id == property_id)
-        .order_by(HotelInventoryStore.created_at.asc())
-        .all()
-    )
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
+    q = db.query(HotelInventoryStore).filter(HotelInventoryStore.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelInventoryStore.building_id == eff_b_id)
+    return q.order_by(HotelInventoryStore.created_at.asc()).all()
 
 
 @router.post("/stores", status_code=status.HTTP_201_CREATED)
 def create_store(payload: StoreCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     prop = _verify_property(db, payload.property_id, current_user)
-    store = HotelInventoryStore(tenant_id=_tenant_id(prop, current_user), **payload.model_dump())
+    eff_b_id = resolve_effective_building_id(db, current_user, payload.building_id)
+    data = payload.model_dump()
+    data["building_id"] = eff_b_id
+    store = HotelInventoryStore(tenant_id=_tenant_id(prop, current_user), **data)
     db.add(store)
     db.commit()
     db.refresh(store)
@@ -283,6 +315,7 @@ def update_store(store_id: UUID, payload: StoreUpdate, db: Session = Depends(get
     if not store:
         raise HTTPException(status_code=404, detail="Store not found")
     _verify_property(db, store.property_id, current_user)
+    assert_building_access(db, current_user, store.building_id)
     for k, v in payload.model_dump(exclude_unset=True).items():
         setattr(store, k, v)
     db.commit()
@@ -296,6 +329,7 @@ def delete_store(store_id: UUID, db: Session = Depends(get_db), current_user: Us
     if not store:
         raise HTTPException(status_code=404, detail="Store not found")
     _verify_property(db, store.property_id, current_user)
+    assert_building_access(db, current_user, store.building_id)
     db.delete(store)
     db.commit()
     return {"status": "Deleted", "id": str(store_id)}
@@ -362,6 +396,7 @@ def delete_category(category_id: UUID, db: Session = Depends(get_db), current_us
 @router.get("/items")
 def list_items(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     store_id: Optional[UUID] = None,
     category: Optional[str] = None,
     q: Optional[str] = None,
@@ -370,7 +405,9 @@ def list_items(
     current_user: User = Depends(get_current_user),
 ):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     query = db.query(HotelInventoryItem).filter(HotelInventoryItem.property_id == property_id)
+    query = _filter_items_by_building(query, db, property_id, eff_b_id)
     if store_id:
         query = query.filter(HotelInventoryItem.store_id == store_id)
     if category:
@@ -390,16 +427,18 @@ def list_items(
 @router.post("/items", status_code=status.HTTP_201_CREATED)
 def create_item(payload: InventoryItemCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     prop = _verify_property(db, payload.property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, payload.building_id)
     store_name = payload.store_name or "Main Store"
     if payload.store_id:
         st = db.query(HotelInventoryStore).filter(HotelInventoryStore.id == payload.store_id).first()
         if not st:
             raise HTTPException(status_code=404, detail="Store not found")
+        assert_building_access(db, current_user, st.building_id)
         store_name = st.name
     item = HotelInventoryItem(
         tenant_id=_tenant_id(prop, current_user),
         property_id=payload.property_id,
-        building_id=payload.building_id,
+        building_id=eff_b_id,
         store_id=payload.store_id,
         vendor_id=payload.vendor_id,
         store_name=store_name,
@@ -446,6 +485,7 @@ def update_item(item_id: UUID, payload: InventoryItemUpdate, db: Session = Depen
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
     _verify_property(db, item.property_id, current_user)
+    assert_building_access(db, current_user, item.building_id)
     data = payload.model_dump(exclude_unset=True)
     if "min_stock" in data:
         item.min_stock_alert = data.pop("min_stock")
@@ -471,6 +511,7 @@ async def upload_item_photo(
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
     _verify_property(db, item.property_id, current_user)
+    assert_building_access(db, current_user, item.building_id)
 
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
@@ -496,6 +537,7 @@ def delete_item(item_id: UUID, db: Session = Depends(get_db), current_user: User
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
     _verify_property(db, item.property_id, current_user)
+    assert_building_access(db, current_user, item.building_id)
     db.delete(item)
     db.commit()
     return {"status": "Deleted", "id": str(item_id)}
@@ -505,13 +547,17 @@ def delete_item(item_id: UUID, db: Session = Depends(get_db), current_user: User
 @router.get("/stock-movements")
 def list_stock_movements(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     store_id: Optional[UUID] = None,
     item_id: Optional[UUID] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelStockLedger).filter(HotelStockLedger.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelStockLedger.store_id.in_(_building_store_ids(db, property_id, eff_b_id)))
     if store_id:
         q = q.filter(HotelStockLedger.store_id == store_id)
     if item_id:
@@ -525,6 +571,7 @@ def record_stock_movement(payload: StockMovementCreate, db: Session = Depends(ge
     item = db.query(HotelInventoryItem).filter(HotelInventoryItem.id == payload.item_id).with_for_update().first()
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
+    assert_building_access(db, current_user, item.building_id)
 
     if payload.movement_type == "IN":
         item.current_stock = Decimal(str(item.current_stock or 0)) + payload.quantity
@@ -665,14 +712,18 @@ def _execute_transfer_stock_movement(db: Session, t: HotelInventoryTransfer, pro
 
 
 @router.get("/transfers")
-def list_transfers(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_transfers(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     _verify_property(db, property_id, current_user)
-    rows = (
-        db.query(HotelInventoryTransfer)
-        .filter(HotelInventoryTransfer.property_id == property_id)
-        .order_by(HotelInventoryTransfer.created_at.desc())
-        .all()
-    )
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
+    q = db.query(HotelInventoryTransfer).filter(HotelInventoryTransfer.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(or_(HotelInventoryTransfer.from_building_id == eff_b_id, HotelInventoryTransfer.to_building_id == eff_b_id))
+    rows = q.order_by(HotelInventoryTransfer.created_at.desc()).all()
     smap = _store_map(db, property_id)
     bmap = _building_map(db, property_id)
     imap = {it.id: it.name for it in db.query(HotelInventoryItem.id, HotelInventoryItem.name).filter(HotelInventoryItem.property_id == property_id).all()}
@@ -743,6 +794,9 @@ def update_transfer_status(
     if not transfer:
         raise HTTPException(status_code=404, detail="Stock transfer not found")
     prop = _verify_property(db, transfer.property_id, current_user)
+    assigned = get_user_assigned_building_id(db, current_user)
+    if assigned is not None and assigned not in (transfer.from_building_id, transfer.to_building_id):
+        raise HTTPException(status_code=403, detail="Access forbidden: transfer does not belong to your assigned building")
 
     prev_status = transfer.status
     transfer.status = payload.status
@@ -770,14 +824,18 @@ def update_transfer_status(
 
 # --- 7. Stock Adjustments ---
 @router.get("/adjustments")
-def list_adjustments(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_adjustments(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     _verify_property(db, property_id, current_user)
-    return (
-        db.query(HotelInventoryAdjustment)
-        .filter(HotelInventoryAdjustment.property_id == property_id)
-        .order_by(HotelInventoryAdjustment.created_at.desc())
-        .all()
-    )
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
+    q = db.query(HotelInventoryAdjustment).filter(HotelInventoryAdjustment.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelInventoryAdjustment.store_id.in_(_building_store_ids(db, property_id, eff_b_id)))
+    return q.order_by(HotelInventoryAdjustment.created_at.desc()).all()
 
 
 @router.post("/adjustments", status_code=status.HTTP_201_CREATED)
@@ -786,6 +844,7 @@ def create_adjustment(payload: StockAdjustmentCreate, db: Session = Depends(get_
     item = db.query(HotelInventoryItem).filter(HotelInventoryItem.id == payload.item_id).with_for_update().first()
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
+    assert_building_access(db, current_user, item.building_id)
 
     prev = Decimal(str(item.current_stock or 0))
     variance = payload.adjusted_qty - prev
@@ -861,13 +920,17 @@ def _serialize_batch(
 @router.get("/batches")
 def list_batches(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     store_id: Optional[UUID] = None,
     expiring_within_days: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelInventoryBatch).filter(HotelInventoryBatch.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelInventoryBatch.store_id.in_(_building_store_ids(db, property_id, eff_b_id)))
     if store_id:
         q = q.filter(HotelInventoryBatch.store_id == store_id)
     if expiring_within_days is not None:
@@ -911,15 +974,18 @@ def create_batch(payload: BatchCreate, db: Session = Depends(get_db), current_us
 @router.get("/alerts/low-stock")
 def list_low_stock_alerts(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     store_id: Optional[UUID] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelInventoryItem).filter(
         HotelInventoryItem.property_id == property_id,
         HotelInventoryItem.current_stock <= HotelInventoryItem.min_stock_alert,
     )
+    q = _filter_items_by_building(q, db, property_id, eff_b_id)
     if store_id:
         q = q.filter(HotelInventoryItem.store_id == store_id)
     items = q.order_by(HotelInventoryItem.current_stock.asc()).all()
@@ -954,14 +1020,18 @@ def _serialize_wastage(
 
 
 @router.get("/wastage")
-def list_wastage(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_wastage(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     _verify_property(db, property_id, current_user)
-    rows = (
-        db.query(HotelInventoryWastage)
-        .filter(HotelInventoryWastage.property_id == property_id)
-        .order_by(HotelInventoryWastage.created_at.desc())
-        .all()
-    )
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
+    q = db.query(HotelInventoryWastage).filter(HotelInventoryWastage.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelInventoryWastage.store_id.in_(_building_store_ids(db, property_id, eff_b_id)))
+    rows = q.order_by(HotelInventoryWastage.created_at.desc()).all()
     item_ids = {w.item_id for w in rows}
     imap = {it.id: it for it in db.query(HotelInventoryItem).filter(HotelInventoryItem.id.in_(item_ids)).all()} if item_ids else {}
     smap = _store_map(db, property_id)
@@ -974,6 +1044,7 @@ def record_wastage(payload: WastageCreate, db: Session = Depends(get_db), curren
     item = db.query(HotelInventoryItem).filter(HotelInventoryItem.id == payload.item_id).with_for_update().first()
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
+    assert_building_access(db, current_user, item.building_id)
     curr = Decimal(str(item.current_stock or 0))
     if curr < payload.quantity:
         raise HTTPException(status_code=400, detail=f"Insufficient stock for wastage deduction (available: {curr})")
@@ -1024,14 +1095,18 @@ def record_wastage(payload: WastageCreate, db: Session = Depends(get_db), curren
 
 # --- 11. Physical Stock Audit ---
 @router.get("/audits")
-def list_audits(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def list_audits(
+    property_id: UUID,
+    building_id: Optional[UUID] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     _verify_property(db, property_id, current_user)
-    return (
-        db.query(HotelInventoryAudit)
-        .filter(HotelInventoryAudit.property_id == property_id)
-        .order_by(HotelInventoryAudit.created_at.desc())
-        .all()
-    )
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
+    q = db.query(HotelInventoryAudit).filter(HotelInventoryAudit.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelInventoryAudit.store_id.in_(_building_store_ids(db, property_id, eff_b_id)))
+    return q.order_by(HotelInventoryAudit.created_at.desc()).all()
 
 
 @router.post("/audits", status_code=status.HTTP_201_CREATED)
@@ -1081,12 +1156,15 @@ def create_audit(payload: StockAuditCreate, db: Session = Depends(get_db), curre
 @router.get("/valuation")
 def get_stock_valuation(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     store_id: Optional[UUID] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelInventoryItem).filter(HotelInventoryItem.property_id == property_id)
+    q = _filter_items_by_building(q, db, property_id, eff_b_id)
     if store_id:
         q = q.filter(HotelInventoryItem.store_id == store_id)
     items = q.all()
@@ -1125,13 +1203,17 @@ def get_stock_valuation(
 @router.get("/consumption")
 def list_consumption(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     store_id: Optional[UUID] = None,
     department: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     _verify_property(db, property_id, current_user)
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelInventoryConsumption).filter(HotelInventoryConsumption.property_id == property_id)
+    if eff_b_id:
+        q = q.filter(HotelInventoryConsumption.store_id.in_(_building_store_ids(db, property_id, eff_b_id)))
     if store_id:
         q = q.filter(HotelInventoryConsumption.store_id == store_id)
     if department:
@@ -1145,6 +1227,7 @@ def record_consumption(payload: ConsumptionCreate, db: Session = Depends(get_db)
     item = db.query(HotelInventoryItem).filter(HotelInventoryItem.id == payload.item_id).with_for_update().first()
     if not item:
         raise HTTPException(status_code=404, detail="Inventory item not found")
+    assert_building_access(db, current_user, item.building_id)
     curr = Decimal(str(item.current_stock or 0))
     if curr < payload.quantity:
         raise HTTPException(status_code=400, detail=f"Insufficient stock for consumption (available: {curr})")

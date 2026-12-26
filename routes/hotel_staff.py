@@ -9,7 +9,7 @@ from fastapi import APIRouter, Body, Depends, File, HTTPException, UploadFile, s
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from dependencies import get_current_user
+from dependencies import get_current_user, resolve_effective_building_id
 from models.database import get_db
 from models.user import User
 from models.hotel_property import HotelProperty, HotelBuilding
@@ -83,6 +83,7 @@ def _log_staff_activity(db: Session, property_id: UUID, action: str, module: str
 @router.get("")
 def list_hr_staff(
     property_id: UUID,
+    building_id: Optional[UUID] = None,
     department: Optional[str] = None,
     designation: Optional[str] = None,
     work_status: Optional[str] = None,
@@ -91,7 +92,10 @@ def list_hr_staff(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    eff_b_id = resolve_effective_building_id(db, current_user, building_id)
     q = db.query(HotelStaffMember).filter(HotelStaffMember.property_id == property_id)
+    if eff_b_id is not None:
+        q = q.filter(HotelStaffMember.building_id == eff_b_id)
     if department:
         q = q.filter(func.lower(HotelStaffMember.department) == department.strip().lower())
     if designation:
@@ -116,10 +120,13 @@ def list_hr_staff(
 
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_hr_staff(payload: StaffMemberCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    eff_b_id = resolve_effective_building_id(db, current_user, payload.building_id)
+    data = payload.model_dump()
+    data["building_id"] = eff_b_id
     member = HotelStaffMember(
         tenant_id=current_user.tenant_id or current_user.id,
         employee_code=f"EMP-{uuid.uuid4().hex[:6].upper()}",
-        **payload.model_dump(),
+        **data,
     )
     db.add(member)
     db.flush()

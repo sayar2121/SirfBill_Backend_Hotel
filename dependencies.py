@@ -192,6 +192,49 @@ def get_any_hotel_staff(current_user: User = Depends(get_current_user)) -> User:
     return require_hotel_roles(HOTEL_ROLES)(current_user)
 
 
+ADMIN_ROLES = {"ADMIN", "OWNER", "SUPER_ADMIN", "HOTEL_ADMIN"}
+
+
+def get_user_assigned_building_id(db: Session, current_user: User) -> Optional[UUID]:
+    """Return the HotelBuilding UUID assigned to a non-Admin hotel officer, or None for Admins."""
+    role_upper = (current_user.role or "").upper()
+    if role_upper in ADMIN_ROLES or not current_user.outlet_id:
+        return None
+    from models.hotel_property import HotelBuilding
+    b = db.query(HotelBuilding.id).filter(HotelBuilding.id == current_user.outlet_id).first()
+    return b[0] if b else None
+
+
+def resolve_effective_building_id(
+    db: Session,
+    current_user: User,
+    requested_building_id: Optional[UUID] = None,
+) -> Optional[UUID]:
+    """
+    Enforces building-level isolation for non-Admin officers with an assigned building.
+    - Non-Admin officer with assigned building: ALWAYS returns their assigned building_id.
+    - Admin / Owner / property-wide user: returns requested_building_id (or None for all buildings).
+    """
+    assigned = get_user_assigned_building_id(db, current_user)
+    if assigned is not None:
+        return assigned
+    return requested_building_id
+
+
+def assert_building_access(
+    db: Session,
+    current_user: User,
+    target_building_id: Optional[UUID],
+) -> None:
+    """Raises 403 Forbidden if a building-scoped officer attempts to mutate/access another building's resource."""
+    assigned = get_user_assigned_building_id(db, current_user)
+    if assigned is not None and target_building_id is not None and target_building_id != assigned:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: you are only authorized for your assigned building",
+        )
+
+
 def check_active_subscription(tenant_id, db: Session, outlet_id=None) -> bool:
     """
     Checks if a tenant/branch currently has an active or trial subscription.
