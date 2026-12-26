@@ -1287,6 +1287,309 @@ def upgrade() -> None:
         op.execute("ALTER TABLE hotel_buildings DROP COLUMN IF EXISTS has_parking;")
         op.execute("ALTER TABLE hotel_buildings DROP COLUMN IF EXISTS has_elevator;")
 
+    # --- Synced Hotel Schema Extensions & New Tables ---
+    if 'hotel_properties' in existing_tables:
+        op.execute("""
+            CREATE TABLE IF NOT EXISTS hotel_inventory_stores (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                building_id UUID REFERENCES hotel_buildings(id) ON DELETE SET NULL,
+                name VARCHAR(120) NOT NULL,
+                code VARCHAR(40) NOT NULL,
+                department VARCHAR(80) NOT NULL DEFAULT 'General',
+                manager_name VARCHAR(120),
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+                updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_inventory_units (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                name VARCHAR(60) NOT NULL,
+                short_code VARCHAR(20) NOT NULL,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_inventory_categories (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                name VARCHAR(100) NOT NULL,
+                description TEXT,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_inventory_transfers (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                item_id UUID NOT NULL REFERENCES hotel_inventory_items(id) ON DELETE CASCADE,
+                from_store_id UUID NOT NULL REFERENCES hotel_inventory_stores(id) ON DELETE CASCADE,
+                to_store_id UUID NOT NULL REFERENCES hotel_inventory_stores(id) ON DELETE CASCADE,
+                quantity NUMERIC(12, 3) NOT NULL,
+                notes TEXT,
+                performed_by UUID,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_inventory_adjustments (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                item_id UUID NOT NULL REFERENCES hotel_inventory_items(id) ON DELETE CASCADE,
+                store_id UUID REFERENCES hotel_inventory_stores(id) ON DELETE SET NULL,
+                previous_qty NUMERIC(12, 3) DEFAULT 0,
+                adjusted_qty NUMERIC(12, 3) NOT NULL,
+                variance NUMERIC(12, 3) DEFAULT 0,
+                reason VARCHAR(120) NOT NULL,
+                notes TEXT,
+                performed_by UUID,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_inventory_batches (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                item_id UUID NOT NULL REFERENCES hotel_inventory_items(id) ON DELETE CASCADE,
+                store_id UUID REFERENCES hotel_inventory_stores(id) ON DELETE SET NULL,
+                batch_number VARCHAR(80) NOT NULL,
+                quantity NUMERIC(12, 3) DEFAULT 0,
+                unit_cost NUMERIC(12, 2) DEFAULT 0,
+                expiry_date DATE,
+                received_date DATE DEFAULT CURRENT_DATE,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_inventory_wastages (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                item_id UUID NOT NULL REFERENCES hotel_inventory_items(id) ON DELETE CASCADE,
+                store_id UUID REFERENCES hotel_inventory_stores(id) ON DELETE SET NULL,
+                quantity NUMERIC(12, 3) NOT NULL,
+                reason VARCHAR(150) NOT NULL,
+                wastage_cost NUMERIC(12, 2) DEFAULT 0,
+                reported_by VARCHAR(120),
+                notes TEXT,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_inventory_audits (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                store_id UUID REFERENCES hotel_inventory_stores(id) ON DELETE SET NULL,
+                audit_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                items JSONB DEFAULT '[]'::jsonb,
+                auto_adjust BOOLEAN DEFAULT FALSE,
+                performed_by UUID,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_inventory_consumptions (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                store_id UUID REFERENCES hotel_inventory_stores(id) ON DELETE SET NULL,
+                item_id UUID NOT NULL REFERENCES hotel_inventory_items(id) ON DELETE CASCADE,
+                department VARCHAR(80) NOT NULL,
+                quantity NUMERIC(12, 3) NOT NULL,
+                reference_type VARCHAR(60),
+                reference_id VARCHAR(100),
+                notes TEXT,
+                performed_by UUID,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_purchase_requisitions (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                req_number VARCHAR(40) UNIQUE NOT NULL,
+                department VARCHAR(80) NOT NULL,
+                store_id UUID REFERENCES hotel_inventory_stores(id) ON DELETE SET NULL,
+                requested_by VARCHAR(120),
+                priority VARCHAR(20) DEFAULT 'Medium',
+                items JSONB DEFAULT '[]'::jsonb,
+                notes TEXT,
+                status VARCHAR(30) DEFAULT 'Pending',
+                remarks TEXT,
+                decided_by UUID,
+                decided_at TIMESTAMP WITHOUT TIME ZONE,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_purchase_grns (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                grn_number VARCHAR(40) UNIQUE NOT NULL,
+                po_id UUID REFERENCES hotel_purchase_orders(id) ON DELETE SET NULL,
+                vendor_id UUID NOT NULL REFERENCES hotel_vendors(id) ON DELETE RESTRICT,
+                store_id UUID NOT NULL REFERENCES hotel_inventory_stores(id) ON DELETE RESTRICT,
+                received_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                invoice_ref VARCHAR(80),
+                items JSONB DEFAULT '[]'::jsonb,
+                total_amount NUMERIC(14, 2) DEFAULT 0,
+                notes TEXT,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_purchase_invoices (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                vendor_id UUID NOT NULL REFERENCES hotel_vendors(id) ON DELETE RESTRICT,
+                po_id UUID REFERENCES hotel_purchase_orders(id) ON DELETE SET NULL,
+                grn_id UUID REFERENCES hotel_purchase_grns(id) ON DELETE SET NULL,
+                invoice_number VARCHAR(80) NOT NULL,
+                invoice_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                due_date DATE,
+                subtotal NUMERIC(14, 2) DEFAULT 0,
+                tax_amount NUMERIC(14, 2) DEFAULT 0,
+                total_amount NUMERIC(14, 2) DEFAULT 0,
+                paid_amount NUMERIC(14, 2) DEFAULT 0,
+                balance_due NUMERIC(14, 2) DEFAULT 0,
+                payment_status VARCHAR(30) DEFAULT 'Unpaid',
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_supplier_payments (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                vendor_id UUID NOT NULL REFERENCES hotel_vendors(id) ON DELETE RESTRICT,
+                invoice_id UUID REFERENCES hotel_purchase_invoices(id) ON DELETE SET NULL,
+                payment_number VARCHAR(40) UNIQUE NOT NULL,
+                amount NUMERIC(14, 2) NOT NULL,
+                payment_mode VARCHAR(40) DEFAULT 'BankTransfer',
+                reference_no VARCHAR(100),
+                payment_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                notes TEXT,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS hotel_purchase_returns (
+                id UUID PRIMARY KEY,
+                tenant_id UUID,
+                property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+                return_number VARCHAR(40) UNIQUE NOT NULL,
+                vendor_id UUID NOT NULL REFERENCES hotel_vendors(id) ON DELETE RESTRICT,
+                grn_id UUID REFERENCES hotel_purchase_grns(id) ON DELETE SET NULL,
+                store_id UUID NOT NULL REFERENCES hotel_inventory_stores(id) ON DELETE RESTRICT,
+                items JSONB DEFAULT '[]'::jsonb,
+                total_return_amount NUMERIC(14, 2) DEFAULT 0,
+                notes TEXT,
+                created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+            );
+        """)
+
+    if 'hotel_banquet_halls' in existing_tables:
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS building_id UUID REFERENCES hotel_buildings(id) ON DELETE SET NULL;")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS hall_type VARCHAR(60) DEFAULT 'Banquet Hall';")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS floor_number INTEGER;")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS pricing_by_event_type JSONB DEFAULT '{}'::jsonb;")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS description TEXT;")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS photos JSONB DEFAULT '[]'::jsonb;")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS area_sqft NUMERIC(10, 2);")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS dimensions VARCHAR(100);")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS theater_capacity INTEGER;")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS banquet_capacity INTEGER;")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS catering_included BOOLEAN DEFAULT FALSE;")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS is_outdoor BOOLEAN DEFAULT FALSE;")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS parking_slots INTEGER;")
+        op.execute("ALTER TABLE hotel_banquet_halls ADD COLUMN IF NOT EXISTS status VARCHAR(30) DEFAULT 'Available';")
+
+    if 'hotel_event_bookings' in existing_tables:
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS building_id UUID REFERENCES hotel_buildings(id) ON DELETE SET NULL;")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS booking_code VARCHAR(40);")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS event_title VARCHAR(200);")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS client_email VARCHAR(150);")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS event_end_date DATE;")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS days_count INTEGER DEFAULT 1;")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS start_time VARCHAR(10);")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS end_time VARCHAR(10);")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS expected_guests INTEGER DEFAULT 50;")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS discount_amount NUMERIC(12, 2) DEFAULT 0;")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS discount_percentage NUMERIC(6, 2) DEFAULT 0;")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS tax_amount NUMERIC(12, 2) DEFAULT 0;")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS balance_due NUMERIC(14, 2) DEFAULT 0;")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS payment_status VARCHAR(30) DEFAULT 'Pending';")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS packages JSONB DEFAULT '[]'::jsonb;")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS client_documents JSONB DEFAULT '[]'::jsonb;")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS notes TEXT;")
+        op.execute("ALTER TABLE hotel_event_bookings ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();")
+
+    if 'hotel_housekeeping_tasks' in existing_tables:
+        op.execute("ALTER TABLE hotel_housekeeping_tasks ADD COLUMN IF NOT EXISTS room_number VARCHAR(30);")
+        op.execute("ALTER TABLE hotel_housekeeping_tasks ADD COLUMN IF NOT EXISTS cleaning_type VARCHAR(40) DEFAULT 'Checkout';")
+        op.execute("ALTER TABLE hotel_housekeeping_tasks ADD COLUMN IF NOT EXISTS assigned_staff VARCHAR(150);")
+
+    if 'hotel_lost_and_found' in existing_tables:
+        op.execute("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS room_number VARCHAR(30);")
+        op.execute("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS found_location VARCHAR(150);")
+        op.execute("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS found_by_name VARCHAR(150);")
+
+    if 'hotel_maintenance_tickets' in existing_tables:
+        op.execute("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS ticket_code VARCHAR(40);")
+        op.execute("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS room_number VARCHAR(30);")
+        op.execute("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS area_label VARCHAR(150);")
+        op.execute("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS issue TEXT;")
+        op.execute("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS estimated_cost NUMERIC(12, 2) DEFAULT 0;")
+        op.execute("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS actual_cost NUMERIC(12, 2) DEFAULT 0;")
+        op.execute("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS assigned_to_name VARCHAR(150);")
+        op.execute("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS assigned_staff_id UUID;")
+        op.execute("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS notes TEXT;")
+        op.execute("ALTER TABLE hotel_maintenance_tickets ADD COLUMN IF NOT EXISTS previous_room_status VARCHAR(30);")
+
+    if 'hotel_staff_members' in existing_tables:
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS profile_photo_url VARCHAR(500);")
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS joining_date DATE;")
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS employment_type VARCHAR(30) DEFAULT 'Full-Time';")
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS emergency_contact VARCHAR(100);")
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS id_proof_type VARCHAR(60);")
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS id_proof_number VARCHAR(100);")
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS work_status VARCHAR(30) DEFAULT 'Free';")
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS current_assignment_type VARCHAR(30);")
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS current_assignment_label VARCHAR(150);")
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS rating NUMERIC(3, 2);")
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS performance_notes TEXT;")
+        op.execute("ALTER TABLE hotel_staff_members ADD COLUMN IF NOT EXISTS gender VARCHAR(20) DEFAULT 'Male';")
+
+    if 'hotel_inventory_items' in existing_tables:
+        op.execute("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS tenant_id UUID;")
+        op.execute("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS store_id UUID;")
+        op.execute("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS item_code VARCHAR(40);")
+        op.execute("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS unit_cost NUMERIC(12, 2) DEFAULT 0;")
+        op.execute("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS batch_number VARCHAR(80);")
+        op.execute("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS expiry_date DATE;")
+        op.execute("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;")
+        op.execute("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();")
+        op.execute("ALTER TABLE hotel_inventory_items ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();")
+
+    if 'hotel_stock_ledger' in existing_tables:
+        op.execute("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS tenant_id UUID;")
+        op.execute("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS property_id UUID;")
+        op.execute("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS store_id UUID;")
+        op.execute("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS unit_cost NUMERIC(12, 2);")
+        op.execute("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS reference_no VARCHAR(100);")
+        op.execute("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS department VARCHAR(80);")
+        op.execute("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS notes TEXT;")
+        op.execute("ALTER TABLE hotel_stock_ledger ADD COLUMN IF NOT EXISTS performed_by UUID;")
+
+    if 'hotel_vendors' in existing_tables:
+        op.execute("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS tenant_id UUID;")
+        op.execute("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS vendor_code VARCHAR(40);")
+        op.execute("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS email VARCHAR(150);")
+        op.execute("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS address TEXT;")
+        op.execute("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS category VARCHAR(80);")
+        op.execute("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS payment_terms VARCHAR(80);")
+        op.execute("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS opening_balance NUMERIC(14, 2) DEFAULT 0;")
+        op.execute("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;")
+        op.execute("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();")
+        op.execute("ALTER TABLE hotel_vendors ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();")
+
+    if 'hotel_purchase_orders' in existing_tables:
+        op.execute("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS tenant_id UUID;")
+        op.execute("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS requisition_id UUID;")
+        op.execute("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS store_id UUID;")
+        op.execute("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS order_date DATE DEFAULT CURRENT_DATE;")
+        op.execute("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS expected_date DATE;")
+        op.execute("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS notes TEXT;")
+        op.execute("ALTER TABLE hotel_purchase_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW();")
+
     # Drop legacy non-hotel tables so fresh migrations stay Hotel-only
     op.execute("""
         DROP TABLE IF EXISTS
