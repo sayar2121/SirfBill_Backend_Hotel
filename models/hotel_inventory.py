@@ -53,6 +53,15 @@ class HotelInventoryTransfer(Base):
     item_id = Column(UUID(as_uuid=True), ForeignKey("hotel_inventory_items.id", ondelete="CASCADE"), nullable=False, index=True)
     from_store_id = Column(UUID(as_uuid=True), ForeignKey("hotel_inventory_stores.id", ondelete="CASCADE"), nullable=False, index=True)
     to_store_id = Column(UUID(as_uuid=True), ForeignKey("hotel_inventory_stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    transfer_type = Column(String(30), default="InterDepartment", nullable=False)  # InterDepartment, InterBuilding
+    request_type = Column(String(20), default="Transfer", nullable=False)  # Transfer, Request
+    from_building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True)
+    to_building_id = Column(UUID(as_uuid=True), ForeignKey("hotel_buildings.id", ondelete="SET NULL"), nullable=True)
+    transport_staff_id = Column(UUID(as_uuid=True), nullable=True)
+    transport_person_name = Column(String(120), nullable=True)
+    transport_person_phone = Column(String(40), nullable=True)
+    vehicle_no = Column(String(50), nullable=True)
+    status = Column(String(30), default="Received", nullable=False, index=True)  # Requested, Approved, Dispatched, Received, Rejected
     quantity = Column(Numeric(12, 3), nullable=False)
     notes = Column(Text, nullable=True)
     performed_by = Column(UUID(as_uuid=True), nullable=True)

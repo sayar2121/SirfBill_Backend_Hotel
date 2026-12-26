@@ -8,24 +8,36 @@ from pydantic import BaseModel, Field
 class VendorCreate(BaseModel):
     property_id: UUID
     name: str
+    contact_person: Optional[str] = None
     phone: str
     email: Optional[str] = None
     gstin: Optional[str] = None
+    pan_number: Optional[str] = None
     address: Optional[str] = None
     category: Optional[str] = None
     payment_terms: Optional[str] = None
+    bank_name: Optional[str] = None
+    account_number: Optional[str] = None
+    ifsc_code: Optional[str] = None
+    notes: Optional[str] = None
     opening_balance: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
     is_active: bool = True
 
 
 class VendorUpdate(BaseModel):
     name: Optional[str] = None
+    contact_person: Optional[str] = None
     phone: Optional[str] = None
     email: Optional[str] = None
     gstin: Optional[str] = None
+    pan_number: Optional[str] = None
     address: Optional[str] = None
     category: Optional[str] = None
     payment_terms: Optional[str] = None
+    bank_name: Optional[str] = None
+    account_number: Optional[str] = None
+    ifsc_code: Optional[str] = None
+    notes: Optional[str] = None
     opening_balance: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
     is_active: Optional[bool] = None
 
@@ -67,17 +79,20 @@ class PurchaseOrderCreate(BaseModel):
     vendor_id: UUID
     requisition_id: Optional[UUID] = None
     store_id: Optional[UUID] = None
+    category: Optional[str] = None
     order_date: Optional[date] = None
     expected_date: Optional[date] = None
     items: List[POItemInput]
     total_amount: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
     status: Literal["Draft", "Sent", "Partial", "Received", "Cancelled"] = "Draft"
+    send_email: bool = False
     notes: Optional[str] = None
 
 
 class PurchaseOrderUpdate(BaseModel):
     vendor_id: Optional[UUID] = None
     store_id: Optional[UUID] = None
+    category: Optional[str] = None
     expected_date: Optional[date] = None
     items: Optional[List[POItemInput]] = None
     total_amount: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
@@ -100,6 +115,12 @@ class GRNCreate(BaseModel):
     store_id: UUID
     received_date: Optional[date] = None
     invoice_ref: Optional[str] = None
+    invoice_number: Optional[str] = None
+    gstin: Optional[str] = None
+    gst_percentage: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    gst_amount: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
+    subtotal: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
+    total_amount: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
     items: List[GRNItemInput]
     notes: Optional[str] = None
 

@@ -1,18 +1,19 @@
+import os
 import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
 from models.database import get_db
 from models.user import User
-from models.hotel_property import HotelProperty
-from models.hotel_finance import HotelInventoryItem, HotelStockLedger
+from models.hotel_property import HotelBuilding, HotelProperty
+from models.hotel_finance import HotelInventoryItem, HotelStockLedger, HotelVendor
 from models.hotel_inventory import (
     HotelInventoryStore,
     HotelInventoryUnit,
@@ -33,6 +34,7 @@ from schemas.hotel_inventory import (
     InventoryItemUpdate,
     StockMovementCreate,
     StockTransferCreate,
+    StockTransferStatusUpdate,
     StockAdjustmentCreate,
     BatchCreate,
     WastageCreate,
@@ -126,7 +128,12 @@ def _item_status(current_stock: Decimal, min_stock: Decimal) -> str:
     return "In Stock"
 
 
-def _serialize_item(item: HotelInventoryItem, store_map: dict[UUID, str] | None = None) -> dict:
+def _serialize_item(
+    item: HotelInventoryItem,
+    store_map: dict[UUID, str] | None = None,
+    building_map: dict[UUID, str] | None = None,
+    vendor_map: dict[UUID, str] | None = None,
+) -> dict:
     stock = Decimal(str(item.current_stock or 0))
     min_s = Decimal(str(item.min_stock_alert or 0))
     cost = Decimal(str(item.unit_cost or 0))
@@ -136,8 +143,12 @@ def _serialize_item(item: HotelInventoryItem, store_map: dict[UUID, str] | None 
     return {
         "id": str(item.id),
         "property_id": str(item.property_id),
+        "building_id": str(item.building_id) if item.building_id else None,
+        "building_name": building_map.get(item.building_id) if (item.building_id and building_map) else None,
         "store_id": str(item.store_id) if item.store_id else None,
         "store_name": store_name,
+        "vendor_id": str(item.vendor_id) if item.vendor_id else None,
+        "vendor_name": vendor_map.get(item.vendor_id) if (item.vendor_id and vendor_map) else None,
         "department": item.department,
         "item_code": item.item_code,
         "name": item.name,
@@ -145,8 +156,14 @@ def _serialize_item(item: HotelInventoryItem, store_map: dict[UUID, str] | None 
         "unit": item.unit,
         "current_stock": float(stock),
         "min_stock": float(min_s),
+        "reorder_qty": float(item.reorder_qty or 0),
         "unit_cost": float(cost),
         "valuation": float(round(stock * cost, 2)),
+        "hsn_code": item.hsn_code,
+        "gst_rate": float(item.gst_rate or 0),
+        "storage_location": item.storage_location,
+        "photo_url": item.photo_url,
+        "notes": item.notes,
         "batch_number": item.batch_number,
         "expiry_date": item.expiry_date.isoformat() if item.expiry_date else None,
         "status": _item_status(stock, min_s),
@@ -158,6 +175,16 @@ def _serialize_item(item: HotelInventoryItem, store_map: dict[UUID, str] | None 
 def _store_map(db: Session, property_id: UUID) -> dict[UUID, str]:
     stores = db.query(HotelInventoryStore.id, HotelInventoryStore.name).filter(HotelInventoryStore.property_id == property_id).all()
     return {s.id: s.name for s in stores}
+
+
+def _building_map(db: Session, property_id: UUID) -> dict[UUID, str]:
+    bldgs = db.query(HotelBuilding.id, HotelBuilding.name).filter(HotelBuilding.property_id == property_id).all()
+    return {b.id: b.name for b in bldgs}
+
+
+def _vendor_map(db: Session, property_id: UUID) -> dict[UUID, str]:
+    vends = db.query(HotelVendor.id, HotelVendor.name).filter(HotelVendor.property_id == property_id).all()
+    return {v.id: v.name for v in vends}
 
 
 # --- 1. KPIs ---
@@ -355,7 +382,9 @@ def list_items(
         query = query.filter(HotelInventoryItem.current_stock <= HotelInventoryItem.min_stock_alert)
     items = query.order_by(HotelInventoryItem.created_at.desc()).all()
     smap = _store_map(db, property_id)
-    return [_serialize_item(it, smap) for it in items]
+    bmap = _building_map(db, property_id)
+    vmap = _vendor_map(db, property_id)
+    return [_serialize_item(it, smap, bmap, vmap) for it in items]
 
 
 @router.post("/items", status_code=status.HTTP_201_CREATED)
@@ -370,7 +399,9 @@ def create_item(payload: InventoryItemCreate, db: Session = Depends(get_db), cur
     item = HotelInventoryItem(
         tenant_id=_tenant_id(prop, current_user),
         property_id=payload.property_id,
+        building_id=payload.building_id,
         store_id=payload.store_id,
+        vendor_id=payload.vendor_id,
         store_name=store_name,
         department=payload.department,
         item_code=payload.item_code or f"ITM-{uuid.uuid4().hex[:6].upper()}",
@@ -379,7 +410,13 @@ def create_item(payload: InventoryItemCreate, db: Session = Depends(get_db), cur
         unit=payload.unit,
         current_stock=payload.current_stock,
         min_stock_alert=payload.min_stock,
+        reorder_qty=payload.reorder_qty,
         unit_cost=payload.unit_cost,
+        hsn_code=payload.hsn_code,
+        gst_rate=payload.gst_rate,
+        storage_location=payload.storage_location,
+        photo_url=payload.photo_url,
+        notes=payload.notes,
         batch_number=payload.batch_number,
         expiry_date=payload.expiry_date,
         is_active=payload.is_active,
@@ -387,7 +424,7 @@ def create_item(payload: InventoryItemCreate, db: Session = Depends(get_db), cur
     db.add(item)
     db.commit()
     db.refresh(item)
-    return _serialize_item(item, _store_map(db, payload.property_id))
+    return _serialize_item(item, _store_map(db, payload.property_id), _building_map(db, payload.property_id), _vendor_map(db, payload.property_id))
 
 
 @router.patch("/items/{item_id}")
@@ -407,7 +444,37 @@ def update_item(item_id: UUID, payload: InventoryItemUpdate, db: Session = Depen
         setattr(item, k, v)
     db.commit()
     db.refresh(item)
-    return _serialize_item(item, _store_map(db, item.property_id))
+    return _serialize_item(item, _store_map(db, item.property_id), _building_map(db, item.property_id), _vendor_map(db, item.property_id))
+
+
+@router.post("/items/{item_id}/photo")
+async def upload_item_photo(
+    item_id: UUID,
+    file: UploadFile = File(..., description="Item photo (.jpg, .jpeg, .png, .webp)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    item = db.query(HotelInventoryItem).filter(HotelInventoryItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Inventory item not found")
+    _verify_property(db, item.property_id, current_user)
+
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
+        raise HTTPException(status_code=400, detail="Invalid file type. Allowed: .jpg, .jpeg, .png, .webp")
+
+    upload_dir = os.path.join("uploads", "inventory", "items", str(item_id))
+    os.makedirs(upload_dir, exist_ok=True)
+    filename = f"item_{uuid.uuid4().hex[:8]}{ext}"
+    file_path = os.path.join(upload_dir, filename)
+    content = await file.read()
+    with open(file_path, "wb") as f:
+        f.write(content)
+
+    item.photo_url = f"/uploads/inventory/items/{item_id}/{filename}"
+    db.commit()
+    db.refresh(item)
+    return _serialize_item(item, _store_map(db, item.property_id), _building_map(db, item.property_id), _vendor_map(db, item.property_id))
 
 
 @router.delete("/items/{item_id}")
@@ -483,16 +550,122 @@ def record_stock_movement(payload: StockMovementCreate, db: Session = Depends(ge
     }
 
 
-# --- 6. Inter-Store Transfers ---
+# --- 6. Inter-Store Transfers & Inter-Building Requests ---
+def _serialize_transfer(
+    t: HotelInventoryTransfer,
+    smap: dict[UUID, str],
+    bmap: dict[UUID, str],
+    imap: dict[UUID, str],
+) -> dict:
+    return {
+        "id": str(t.id),
+        "property_id": str(t.property_id),
+        "item_id": str(t.item_id),
+        "item_name": imap.get(t.item_id),
+        "from_store_id": str(t.from_store_id),
+        "from_store_name": smap.get(t.from_store_id),
+        "to_store_id": str(t.to_store_id),
+        "to_store_name": smap.get(t.to_store_id),
+        "transfer_type": t.transfer_type or "InterDepartment",
+        "request_type": t.request_type or "Transfer",
+        "from_building_id": str(t.from_building_id) if t.from_building_id else None,
+        "from_building_name": bmap.get(t.from_building_id) if t.from_building_id else None,
+        "to_building_id": str(t.to_building_id) if t.to_building_id else None,
+        "to_building_name": bmap.get(t.to_building_id) if t.to_building_id else None,
+        "transport_staff_id": str(t.transport_staff_id) if t.transport_staff_id else None,
+        "transport_person_name": t.transport_person_name,
+        "transport_person_phone": t.transport_person_phone,
+        "vehicle_no": t.vehicle_no,
+        "status": t.status or "Received",
+        "quantity": float(t.quantity or 0),
+        "notes": t.notes,
+        "created_at": t.created_at.isoformat() if t.created_at else None,
+    }
+
+
+def _execute_transfer_stock_movement(db: Session, t: HotelInventoryTransfer, prop: HotelProperty, current_user: User) -> None:
+    src_item = db.query(HotelInventoryItem).filter(HotelInventoryItem.id == t.item_id).with_for_update().first()
+    if not src_item:
+        raise HTTPException(status_code=404, detail="Source inventory item not found")
+    src_stock = Decimal(str(src_item.current_stock or 0))
+    qty = Decimal(str(t.quantity))
+    if src_stock < qty:
+        raise HTTPException(status_code=400, detail=f"Insufficient stock in source store (available: {src_stock})")
+
+    to_store = db.query(HotelInventoryStore).filter(HotelInventoryStore.id == t.to_store_id).first()
+    if not to_store:
+        raise HTTPException(status_code=404, detail="Destination store not found")
+
+    src_item.current_stock = src_stock - qty
+    dest_item = (
+        db.query(HotelInventoryItem)
+        .filter(
+            HotelInventoryItem.property_id == t.property_id,
+            HotelInventoryItem.store_id == t.to_store_id,
+            HotelInventoryItem.name == src_item.name,
+        )
+        .with_for_update()
+        .first()
+    )
+    if dest_item:
+        dest_item.current_stock = Decimal(str(dest_item.current_stock or 0)) + qty
+    else:
+        dest_item = HotelInventoryItem(
+            tenant_id=_tenant_id(prop, current_user),
+            property_id=t.property_id,
+            building_id=t.to_building_id or to_store.building_id,
+            store_id=to_store.id,
+            store_name=to_store.name,
+            department=to_store.department,
+            item_code=src_item.item_code,
+            name=src_item.name,
+            category=src_item.category,
+            unit=src_item.unit,
+            current_stock=qty,
+            min_stock_alert=src_item.min_stock_alert,
+            reorder_qty=src_item.reorder_qty,
+            unit_cost=src_item.unit_cost,
+            hsn_code=src_item.hsn_code,
+            gst_rate=src_item.gst_rate,
+        )
+        db.add(dest_item)
+        db.flush()
+
+    db.add(HotelStockLedger(
+        tenant_id=_tenant_id(prop, current_user),
+        property_id=t.property_id,
+        store_id=t.from_store_id,
+        item_id=src_item.id,
+        movement_type="Transfer",
+        quantity=-qty,
+        notes=t.notes,
+        performed_by=current_user.id,
+    ))
+    db.add(HotelStockLedger(
+        tenant_id=_tenant_id(prop, current_user),
+        property_id=t.property_id,
+        store_id=t.to_store_id,
+        item_id=dest_item.id,
+        movement_type="Transfer",
+        quantity=qty,
+        notes=t.notes,
+        performed_by=current_user.id,
+    ))
+
+
 @router.get("/transfers")
 def list_transfers(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     _verify_property(db, property_id, current_user)
-    return (
+    rows = (
         db.query(HotelInventoryTransfer)
         .filter(HotelInventoryTransfer.property_id == property_id)
         .order_by(HotelInventoryTransfer.created_at.desc())
         .all()
     )
+    smap = _store_map(db, property_id)
+    bmap = _building_map(db, property_id)
+    imap = {it.id: it.name for it in db.query(HotelInventoryItem.id, HotelInventoryItem.name).filter(HotelInventoryItem.property_id == property_id).all()}
+    return [_serialize_transfer(t, smap, bmap, imap) for t in rows]
 
 
 @router.post("/transfers", status_code=status.HTTP_201_CREATED)
@@ -501,84 +674,74 @@ def create_transfer(payload: StockTransferCreate, db: Session = Depends(get_db),
     if payload.from_store_id == payload.to_store_id:
         raise HTTPException(status_code=400, detail="Source and destination stores must be different")
 
-    src_item = db.query(HotelInventoryItem).filter(HotelInventoryItem.id == payload.item_id).with_for_update().first()
-    if not src_item:
-        raise HTTPException(status_code=404, detail="Source inventory item not found")
-
-    src_stock = Decimal(str(src_item.current_stock or 0))
-    if src_stock < payload.quantity:
-        raise HTTPException(status_code=400, detail=f"Insufficient stock in source store (available: {src_stock})")
-
-    to_store = db.query(HotelInventoryStore).filter(HotelInventoryStore.id == payload.to_store_id).first()
-    if not to_store:
-        raise HTTPException(status_code=404, detail="Destination store not found")
-
-    src_item.current_stock = src_stock - payload.quantity
-
-    dest_item = (
-        db.query(HotelInventoryItem)
-        .filter(
-            HotelInventoryItem.property_id == payload.property_id,
-            HotelInventoryItem.store_id == payload.to_store_id,
-            HotelInventoryItem.name == src_item.name,
-        )
-        .with_for_update()
-        .first()
-    )
-    if dest_item:
-        dest_item.current_stock = Decimal(str(dest_item.current_stock or 0)) + payload.quantity
-    else:
-        dest_item = HotelInventoryItem(
-            tenant_id=_tenant_id(prop, current_user),
-            property_id=payload.property_id,
-            store_id=to_store.id,
-            store_name=to_store.name,
-            department=to_store.department,
-            item_code=src_item.item_code,
-            name=src_item.name,
-            category=src_item.category,
-            unit=src_item.unit,
-            current_stock=payload.quantity,
-            min_stock_alert=src_item.min_stock_alert,
-            unit_cost=src_item.unit_cost,
-        )
-        db.add(dest_item)
-        db.flush()
-
+    final_status = payload.status or ("Received" if payload.request_type == "Transfer" else "Requested")
     transfer = HotelInventoryTransfer(
         tenant_id=_tenant_id(prop, current_user),
         property_id=payload.property_id,
-        item_id=src_item.id,
+        item_id=payload.item_id,
         from_store_id=payload.from_store_id,
         to_store_id=payload.to_store_id,
+        transfer_type=payload.transfer_type,
+        request_type=payload.request_type,
+        from_building_id=payload.from_building_id,
+        to_building_id=payload.to_building_id,
+        transport_staff_id=payload.transport_staff_id,
+        transport_person_name=payload.transport_person_name,
+        transport_person_phone=payload.transport_person_phone,
+        vehicle_no=payload.vehicle_no,
+        status=final_status,
         quantity=payload.quantity,
         notes=payload.notes,
         performed_by=current_user.id,
     )
     db.add(transfer)
-    db.add(HotelStockLedger(
-        tenant_id=_tenant_id(prop, current_user),
-        property_id=payload.property_id,
-        store_id=payload.from_store_id,
-        item_id=src_item.id,
-        movement_type="Transfer",
-        quantity=-payload.quantity,
-        notes=payload.notes,
-        performed_by=current_user.id,
-    ))
-    db.add(HotelStockLedger(
-        tenant_id=_tenant_id(prop, current_user),
-        property_id=payload.property_id,
-        store_id=payload.to_store_id,
-        item_id=dest_item.id,
-        movement_type="Transfer",
-        quantity=payload.quantity,
-        notes=payload.notes,
-        performed_by=current_user.id,
-    ))
+    db.flush()
+
+    if final_status == "Received":
+        _execute_transfer_stock_movement(db, transfer, prop, current_user)
+
     db.commit()
     db.refresh(transfer)
-    return transfer
+    smap = _store_map(db, payload.property_id)
+    bmap = _building_map(db, payload.property_id)
+    imap = {it.id: it.name for it in db.query(HotelInventoryItem.id, HotelInventoryItem.name).filter(HotelInventoryItem.id == transfer.item_id).all()}
+    return _serialize_transfer(transfer, smap, bmap, imap)
+
+
+@router.patch("/transfers/{transfer_id}/status")
+def update_transfer_status(
+    transfer_id: UUID,
+    payload: StockTransferStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    transfer = db.query(HotelInventoryTransfer).filter(HotelInventoryTransfer.id == transfer_id).first()
+    if not transfer:
+        raise HTTPException(status_code=404, detail="Stock transfer not found")
+    prop = _verify_property(db, transfer.property_id, current_user)
+
+    prev_status = transfer.status
+    transfer.status = payload.status
+    if payload.transport_staff_id is not None:
+        transfer.transport_staff_id = payload.transport_staff_id
+    if payload.transport_person_name is not None:
+        transfer.transport_person_name = payload.transport_person_name
+    if payload.transport_person_phone is not None:
+        transfer.transport_person_phone = payload.transport_person_phone
+    if payload.vehicle_no is not None:
+        transfer.vehicle_no = payload.vehicle_no
+    if payload.notes is not None:
+        transfer.notes = payload.notes
+
+    if payload.status == "Received" and prev_status != "Received":
+        _execute_transfer_stock_movement(db, transfer, prop, current_user)
+
+    db.commit()
+    db.refresh(transfer)
+    smap = _store_map(db, transfer.property_id)
+    bmap = _building_map(db, transfer.property_id)
+    imap = {it.id: it.name for it in db.query(HotelInventoryItem.id, HotelInventoryItem.name).filter(HotelInventoryItem.id == transfer.item_id).all()}
+    return _serialize_transfer(transfer, smap, bmap, imap)
 
 
 # --- 7. Stock Adjustments ---

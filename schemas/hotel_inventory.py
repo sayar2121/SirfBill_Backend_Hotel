@@ -38,7 +38,9 @@ class CategoryCreate(BaseModel):
 
 class InventoryItemCreate(BaseModel):
     property_id: UUID
+    building_id: Optional[UUID] = None
     store_id: Optional[UUID] = None
+    vendor_id: Optional[UUID] = None
     store_name: Optional[str] = None
     department: str = "General"
     item_code: Optional[str] = None
@@ -47,14 +49,22 @@ class InventoryItemCreate(BaseModel):
     unit: str = "Pcs"
     current_stock: Decimal = Field(default=Decimal("0.000"), ge=Decimal("0"))
     min_stock: Decimal = Field(default=Decimal("0.000"), ge=Decimal("0"))
+    reorder_qty: Decimal = Field(default=Decimal("0.000"), ge=Decimal("0"))
     unit_cost: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    hsn_code: Optional[str] = None
+    gst_rate: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    storage_location: Optional[str] = None
+    photo_url: Optional[str] = None
+    notes: Optional[str] = None
     batch_number: Optional[str] = None
     expiry_date: Optional[date] = None
     is_active: bool = True
 
 
 class InventoryItemUpdate(BaseModel):
+    building_id: Optional[UUID] = None
     store_id: Optional[UUID] = None
+    vendor_id: Optional[UUID] = None
     store_name: Optional[str] = None
     department: Optional[str] = None
     item_code: Optional[str] = None
@@ -63,7 +73,13 @@ class InventoryItemUpdate(BaseModel):
     unit: Optional[str] = None
     current_stock: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
     min_stock: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
+    reorder_qty: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
     unit_cost: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
+    hsn_code: Optional[str] = None
+    gst_rate: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
+    storage_location: Optional[str] = None
+    photo_url: Optional[str] = None
+    notes: Optional[str] = None
     batch_number: Optional[str] = None
     expiry_date: Optional[date] = None
     is_active: Optional[bool] = None
@@ -87,6 +103,24 @@ class StockTransferCreate(BaseModel):
     from_store_id: UUID
     to_store_id: UUID
     quantity: Decimal = Field(..., gt=Decimal("0"))
+    transfer_type: Literal["InterDepartment", "InterBuilding"] = "InterDepartment"
+    request_type: Literal["Transfer", "Request"] = "Transfer"
+    from_building_id: Optional[UUID] = None
+    to_building_id: Optional[UUID] = None
+    transport_staff_id: Optional[UUID] = None
+    transport_person_name: Optional[str] = None
+    transport_person_phone: Optional[str] = None
+    vehicle_no: Optional[str] = None
+    status: Optional[Literal["Requested", "Approved", "Dispatched", "Received", "Rejected"]] = None
+    notes: Optional[str] = None
+
+
+class StockTransferStatusUpdate(BaseModel):
+    status: Literal["Approved", "Dispatched", "Received", "Rejected"]
+    transport_staff_id: Optional[UUID] = None
+    transport_person_name: Optional[str] = None
+    transport_person_phone: Optional[str] = None
+    vehicle_no: Optional[str] = None
     notes: Optional[str] = None
 
 

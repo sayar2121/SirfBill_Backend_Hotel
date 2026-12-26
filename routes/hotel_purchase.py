@@ -1,14 +1,17 @@
+import os
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from dependencies import get_current_user
+from utils.hotel_po_pdf import generate_po_pdf, send_po_email_with_pdf
 from models.database import get_db
 from models.user import User
 from models.hotel_property import HotelProperty
@@ -191,6 +194,10 @@ def list_purchase_orders(
 @router.post("/orders", status_code=status.HTTP_201_CREATED)
 def create_purchase_order(payload: PurchaseOrderCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     prop = _verify_property(db, payload.property_id, current_user)
+    vendor = db.query(HotelVendor).filter(HotelVendor.id == payload.vendor_id).first()
+    if not vendor:
+        raise HTTPException(status_code=404, detail="Vendor not found")
+
     items_json = []
     computed_total = Decimal("0.00")
     for it in payload.items:
@@ -213,6 +220,7 @@ def create_purchase_order(payload: PurchaseOrderCreate, db: Session = Depends(ge
         requisition_id=payload.requisition_id,
         store_id=payload.store_id,
         po_number=f"PO-{uuid.uuid4().hex[:8].upper()}",
+        category=payload.category,
         order_date=payload.order_date or date.today(),
         expected_date=payload.expected_date,
         items=items_json,
@@ -221,12 +229,56 @@ def create_purchase_order(payload: PurchaseOrderCreate, db: Session = Depends(ge
         notes=payload.notes,
     )
     db.add(po)
+    db.flush()
+
+    po.pdf_url = generate_po_pdf(prop, vendor, po)
+
+    if payload.send_email and vendor.email:
+        sent, _ = send_po_email_with_pdf(vendor.email, prop.name, po.po_number, po.pdf_url)
+        if sent:
+            po.email_sent = True
+            po.email_sent_at = datetime.utcnow()
 
     if payload.requisition_id:
         req = db.query(HotelPurchaseRequisition).filter(HotelPurchaseRequisition.id == payload.requisition_id).first()
         if req:
             req.status = "ConvertedToPO"
 
+    db.commit()
+    db.refresh(po)
+    return po
+
+
+@router.get("/orders/{po_id}/pdf")
+def get_purchase_order_pdf(po_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    po = db.query(HotelPurchaseOrder).filter(HotelPurchaseOrder.id == po_id).first()
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    prop = _verify_property(db, po.property_id, current_user)
+    vendor = db.query(HotelVendor).filter(HotelVendor.id == po.vendor_id).first()
+    if not po.pdf_url or not os.path.exists(po.pdf_url.lstrip("/")):
+        po.pdf_url = generate_po_pdf(prop, vendor, po)
+        db.commit()
+    return FileResponse(po.pdf_url.lstrip("/"), media_type="application/pdf", filename=f"{po.po_number}.pdf")
+
+
+@router.post("/orders/{po_id}/send-email")
+def send_purchase_order_email(po_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    po = db.query(HotelPurchaseOrder).filter(HotelPurchaseOrder.id == po_id).first()
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    prop = _verify_property(db, po.property_id, current_user)
+    vendor = db.query(HotelVendor).filter(HotelVendor.id == po.vendor_id).first()
+    if not vendor or not vendor.email:
+        raise HTTPException(status_code=400, detail="Vendor email is not configured")
+
+    if not po.pdf_url or not os.path.exists(po.pdf_url.lstrip("/")):
+        po.pdf_url = generate_po_pdf(prop, vendor, po)
+
+    sent, _ = send_po_email_with_pdf(vendor.email, prop.name, po.po_number, po.pdf_url)
+    if sent:
+        po.email_sent = True
+        po.email_sent_at = datetime.utcnow()
     db.commit()
     db.refresh(po)
     return po
@@ -358,6 +410,17 @@ def create_grn(payload: GRNCreate, db: Session = Depends(get_db), current_user: 
             "unit_cost": float(entry.unit_cost),
         })
 
+    vendor = db.query(HotelVendor).filter(HotelVendor.id == payload.vendor_id).first()
+    items_subtotal = total_amount
+    subtotal = payload.subtotal if payload.subtotal is not None else round(items_subtotal, 2)
+    if payload.gst_amount is not None:
+        gst_amount = payload.gst_amount
+    elif payload.gst_percentage > 0:
+        gst_amount = (subtotal * payload.gst_percentage / Decimal("100")).quantize(Decimal("0.01"))
+    else:
+        gst_amount = Decimal("0.00")
+    final_total = payload.total_amount if payload.total_amount is not None else round(subtotal + gst_amount, 2)
+
     grn = HotelPurchaseGRN(
         tenant_id=tenant,
         property_id=payload.property_id,
@@ -366,9 +429,14 @@ def create_grn(payload: GRNCreate, db: Session = Depends(get_db), current_user: 
         vendor_id=payload.vendor_id,
         store_id=payload.store_id,
         received_date=payload.received_date or date.today(),
-        invoice_ref=payload.invoice_ref,
+        invoice_ref=payload.invoice_ref or payload.invoice_number,
+        invoice_number=payload.invoice_number or payload.invoice_ref,
+        gstin=payload.gstin or (vendor.gstin if vendor else None),
+        gst_percentage=payload.gst_percentage,
+        gst_amount=gst_amount,
+        subtotal=subtotal,
         items=items_json,
-        total_amount=round(total_amount, 2),
+        total_amount=final_total,
         notes=payload.notes,
     )
     db.add(grn)
@@ -391,6 +459,36 @@ def create_grn(payload: GRNCreate, db: Session = Depends(get_db), current_user: 
             )
             po.status = "Received" if all_received else "Partial"
 
+    db.commit()
+    db.refresh(grn)
+    return grn
+
+
+@router.post("/grns/{grn_id}/invoice-file")
+async def upload_grn_invoice_file(
+    grn_id: UUID,
+    file: UploadFile = File(..., description="GRN invoice file (.pdf, .jpg, .jpeg, .png, .webp)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    grn = db.query(HotelPurchaseGRN).filter(HotelPurchaseGRN.id == grn_id).first()
+    if not grn:
+        raise HTTPException(status_code=404, detail="GRN not found")
+    _verify_property(db, grn.property_id, current_user)
+
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in {".pdf", ".jpg", ".jpeg", ".png", ".webp"}:
+        raise HTTPException(status_code=400, detail="Invalid file type. Allowed: .pdf, .jpg, .jpeg, .png, .webp")
+
+    upload_dir = os.path.join("uploads", "inventory", "grns", str(grn_id))
+    os.makedirs(upload_dir, exist_ok=True)
+    filename = f"invoice_{uuid.uuid4().hex[:8]}{ext}"
+    file_path = os.path.join(upload_dir, filename)
+    content = await file.read()
+    with open(file_path, "wb") as f:
+        f.write(content)
+
+    grn.invoice_file_url = f"/uploads/inventory/grns/{grn_id}/{filename}"
     db.commit()
     db.refresh(grn)
     return grn
