@@ -326,6 +326,7 @@ def create_grn(payload: GRNCreate, db: Session = Depends(get_db), current_user: 
     if not store:
         raise HTTPException(status_code=404, detail="Store not found")
 
+    grn_id = uuid.uuid4()
     grn_number = f"GRN-{uuid.uuid4().hex[:8].upper()}"
     total_amount = Decimal("0.00")
     items_json = []
@@ -352,6 +353,7 @@ def create_grn(payload: GRNCreate, db: Session = Depends(get_db), current_user: 
                 target_item = HotelInventoryItem(
                     tenant_id=tenant,
                     property_id=payload.property_id,
+                    building_id=store.building_id,
                     store_id=store.id,
                     store_name=store.name,
                     department=store.department,
@@ -361,7 +363,10 @@ def create_grn(payload: GRNCreate, db: Session = Depends(get_db), current_user: 
                     unit=item.unit,
                     current_stock=Decimal("0"),
                     min_stock_alert=item.min_stock_alert,
+                    reorder_qty=item.reorder_qty,
                     unit_cost=entry.unit_cost or item.unit_cost,
+                    hsn_code=item.hsn_code,
+                    gst_rate=item.gst_rate,
                 )
                 db.add(target_item)
                 db.flush()
@@ -369,23 +374,24 @@ def create_grn(payload: GRNCreate, db: Session = Depends(get_db), current_user: 
         target_item.current_stock = Decimal(str(target_item.current_stock or 0)) + entry.received_qty
         if entry.unit_cost > 0:
             target_item.unit_cost = entry.unit_cost
-        if entry.batch_number:
-            target_item.batch_number = entry.batch_number
+        batch_num = (entry.batch_number or "").strip() or grn_number
+        target_item.batch_number = batch_num
         if entry.expiry_date:
             target_item.expiry_date = entry.expiry_date
 
-        if entry.batch_number or entry.expiry_date:
-            db.add(HotelInventoryBatch(
-                tenant_id=tenant,
-                property_id=payload.property_id,
-                item_id=target_item.id,
-                store_id=payload.store_id,
-                batch_number=entry.batch_number or grn_number,
-                quantity=entry.received_qty,
-                unit_cost=entry.unit_cost,
-                expiry_date=entry.expiry_date,
-                received_date=payload.received_date or date.today(),
-            ))
+        db.add(HotelInventoryBatch(
+            tenant_id=tenant,
+            property_id=payload.property_id,
+            item_id=target_item.id,
+            store_id=payload.store_id,
+            batch_number=batch_num,
+            quantity=entry.received_qty,
+            unit_cost=entry.unit_cost or target_item.unit_cost or Decimal("0.00"),
+            expiry_date=entry.expiry_date,
+            received_date=payload.received_date or date.today(),
+            grn_id=grn_id,
+            grn_number=grn_number,
+        ))
 
         db.add(HotelStockLedger(
             tenant_id=tenant,
@@ -405,7 +411,7 @@ def create_grn(payload: GRNCreate, db: Session = Depends(get_db), current_user: 
         items_json.append({
             "item_id": str(entry.item_id),
             "received_qty": float(entry.received_qty),
-            "batch_number": entry.batch_number,
+            "batch_number": batch_num,
             "expiry_date": entry.expiry_date.isoformat() if entry.expiry_date else None,
             "unit_cost": float(entry.unit_cost),
         })
@@ -422,7 +428,7 @@ def create_grn(payload: GRNCreate, db: Session = Depends(get_db), current_user: 
     final_total = payload.total_amount if payload.total_amount is not None else round(subtotal + gst_amount, 2)
 
     grn = HotelPurchaseGRN(
-        tenant_id=tenant,
+        id=grn_id,
         property_id=payload.property_id,
         grn_number=grn_number,
         po_id=payload.po_id,

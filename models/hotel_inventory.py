@@ -98,6 +98,8 @@ class HotelInventoryBatch(Base):
     unit_cost = Column(Numeric(12, 2), default=0)
     expiry_date = Column(Date, nullable=True, index=True)
     received_date = Column(Date, default=date.today)
+    grn_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    grn_number = Column(String(40), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -109,6 +111,8 @@ class HotelInventoryWastage(Base):
     property_id = Column(UUID(as_uuid=True), ForeignKey("hotel_properties.id", ondelete="CASCADE"), nullable=False, index=True)
     item_id = Column(UUID(as_uuid=True), ForeignKey("hotel_inventory_items.id", ondelete="CASCADE"), nullable=False, index=True)
     store_id = Column(UUID(as_uuid=True), ForeignKey("hotel_inventory_stores.id", ondelete="SET NULL"), nullable=True, index=True)
+    batch_id = Column(UUID(as_uuid=True), ForeignKey("hotel_inventory_batches.id", ondelete="SET NULL"), nullable=True, index=True)
+    batch_number = Column(String(80), nullable=True)
     quantity = Column(Numeric(12, 3), nullable=False)
     reason = Column(String(150), nullable=False)
     wastage_cost = Column(Numeric(12, 2), default=0)

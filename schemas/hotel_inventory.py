@@ -148,9 +148,11 @@ class WastageCreate(BaseModel):
     property_id: UUID
     item_id: UUID
     store_id: Optional[UUID] = None
+    batch_id: Optional[UUID] = None
+    batch_number: Optional[str] = None
     quantity: Decimal = Field(..., gt=Decimal("0"))
     reason: str
-    wastage_cost: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    wastage_cost: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
     reported_by: Optional[str] = None
     notes: Optional[str] = None
 

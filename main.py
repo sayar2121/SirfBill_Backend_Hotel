@@ -739,6 +739,10 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_purchase_grns ADD COLUMN IF NOT EXISTS gst_amount NUMERIC(14, 2) DEFAULT 0;"))
         conn.execute(sa.text("ALTER TABLE hotel_purchase_grns ADD COLUMN IF NOT EXISTS subtotal NUMERIC(14, 2) DEFAULT 0;"))
         conn.execute(sa.text("ALTER TABLE hotel_purchase_grns ADD COLUMN IF NOT EXISTS invoice_file_url VARCHAR(500);"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_batches ADD COLUMN IF NOT EXISTS grn_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_batches ADD COLUMN IF NOT EXISTS grn_number VARCHAR(40);"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_wastages ADD COLUMN IF NOT EXISTS batch_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_inventory_wastages ADD COLUMN IF NOT EXISTS batch_number VARCHAR(80);"))
 
 except Exception as e:
     print(f"Schema startup migration note: {e}")

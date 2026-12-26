@@ -422,6 +422,19 @@ def create_item(payload: InventoryItemCreate, db: Session = Depends(get_db), cur
         is_active=payload.is_active,
     )
     db.add(item)
+    db.flush()
+    if (payload.batch_number or payload.expiry_date) and payload.current_stock > 0:
+        db.add(HotelInventoryBatch(
+            tenant_id=_tenant_id(prop, current_user),
+            property_id=payload.property_id,
+            item_id=item.id,
+            store_id=payload.store_id,
+            batch_number=payload.batch_number or item.item_code,
+            quantity=payload.current_stock,
+            unit_cost=payload.unit_cost,
+            expiry_date=payload.expiry_date,
+            received_date=date.today(),
+        ))
     db.commit()
     db.refresh(item)
     return _serialize_item(item, _store_map(db, payload.property_id), _building_map(db, payload.property_id), _vendor_map(db, payload.property_id))
@@ -807,6 +820,44 @@ def create_adjustment(payload: StockAdjustmentCreate, db: Session = Depends(get_
 
 
 # --- 8. Batch & Expiry Tracking ---
+def _serialize_batch(
+    b: HotelInventoryBatch,
+    item_map: dict[UUID, HotelInventoryItem],
+    smap: dict[UUID, str],
+) -> dict:
+    it = item_map.get(b.item_id)
+    today = date.today()
+    days_left = (b.expiry_date - today).days if b.expiry_date else None
+    if days_left is not None and days_left < 0:
+        b_status = "Expired"
+    elif days_left is not None and days_left <= 30:
+        b_status = "Expiring Soon"
+    else:
+        b_status = "Valid"
+    return {
+        "id": str(b.id),
+        "property_id": str(b.property_id),
+        "item_id": str(b.item_id),
+        "item_name": it.name if it else None,
+        "item_code": it.item_code if it else None,
+        "category": it.category if it else None,
+        "unit": it.unit if it else None,
+        "store_id": str(b.store_id) if b.store_id else None,
+        "store_name": smap.get(b.store_id) if b.store_id else (it.store_name if it else None),
+        "batch_number": b.batch_number,
+        "quantity": float(b.quantity or 0),
+        "unit_cost": float(b.unit_cost or 0),
+        "expiry_date": b.expiry_date.isoformat() if b.expiry_date else None,
+        "received_date": b.received_date.isoformat() if b.received_date else None,
+        "grn_id": str(b.grn_id) if b.grn_id else None,
+        "grn_number": b.grn_number,
+        "days_to_expiry": days_left,
+        "is_expired": bool(days_left is not None and days_left < 0),
+        "status": b_status,
+        "created_at": b.created_at.isoformat() if b.created_at else None,
+    }
+
+
 @router.get("/batches")
 def list_batches(
     property_id: UUID,
@@ -822,7 +873,11 @@ def list_batches(
     if expiring_within_days is not None:
         cutoff = date.today() + timedelta(days=expiring_within_days)
         q = q.filter(HotelInventoryBatch.expiry_date.isnot(None), HotelInventoryBatch.expiry_date <= cutoff)
-    return q.order_by(HotelInventoryBatch.expiry_date.asc().nullslast()).all()
+    batches = q.order_by(HotelInventoryBatch.expiry_date.asc().nullslast(), HotelInventoryBatch.created_at.desc()).all()
+    item_ids = {b.item_id for b in batches}
+    imap = {it.id: it for it in db.query(HotelInventoryItem).filter(HotelInventoryItem.id.in_(item_ids)).all()} if item_ids else {}
+    smap = _store_map(db, property_id)
+    return [_serialize_batch(b, imap, smap) for b in batches]
 
 
 @router.post("/batches", status_code=status.HTTP_201_CREATED)
@@ -849,7 +904,7 @@ def create_batch(payload: BatchCreate, db: Session = Depends(get_db), current_us
         item.expiry_date = payload.expiry_date
     db.commit()
     db.refresh(batch)
-    return batch
+    return _serialize_batch(batch, {item.id: item}, _store_map(db, payload.property_id))
 
 
 # --- 9. Low Stock Alerts ---
@@ -872,15 +927,45 @@ def list_low_stock_alerts(
 
 
 # --- 10. Wastage Tracking ---
+def _serialize_wastage(
+    w: HotelInventoryWastage,
+    item_map: dict[UUID, HotelInventoryItem],
+    smap: dict[UUID, str],
+) -> dict:
+    it = item_map.get(w.item_id)
+    return {
+        "id": str(w.id),
+        "property_id": str(w.property_id),
+        "item_id": str(w.item_id),
+        "item_name": it.name if it else None,
+        "item_code": it.item_code if it else None,
+        "unit": it.unit if it else None,
+        "store_id": str(w.store_id) if w.store_id else None,
+        "store_name": smap.get(w.store_id) if w.store_id else (it.store_name if it else None),
+        "batch_id": str(w.batch_id) if w.batch_id else None,
+        "batch_number": w.batch_number,
+        "quantity": float(w.quantity or 0),
+        "reason": w.reason,
+        "wastage_cost": float(w.wastage_cost or 0),
+        "reported_by": w.reported_by,
+        "notes": w.notes,
+        "created_at": w.created_at.isoformat() if w.created_at else None,
+    }
+
+
 @router.get("/wastage")
 def list_wastage(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     _verify_property(db, property_id, current_user)
-    return (
+    rows = (
         db.query(HotelInventoryWastage)
         .filter(HotelInventoryWastage.property_id == property_id)
         .order_by(HotelInventoryWastage.created_at.desc())
         .all()
     )
+    item_ids = {w.item_id for w in rows}
+    imap = {it.id: it for it in db.query(HotelInventoryItem).filter(HotelInventoryItem.id.in_(item_ids)).all()} if item_ids else {}
+    smap = _store_map(db, property_id)
+    return [_serialize_wastage(w, imap, smap) for w in rows]
 
 
 @router.post("/wastage", status_code=status.HTTP_201_CREATED)
@@ -894,14 +979,29 @@ def record_wastage(payload: WastageCreate, db: Session = Depends(get_db), curren
         raise HTTPException(status_code=400, detail=f"Insufficient stock for wastage deduction (available: {curr})")
     item.current_stock = curr - payload.quantity
 
+    batch_num = payload.batch_number
+    if payload.batch_id:
+        batch = db.query(HotelInventoryBatch).filter(HotelInventoryBatch.id == payload.batch_id).with_for_update().first()
+        if batch:
+            batch.quantity = max(Decimal("0"), Decimal(str(batch.quantity or 0)) - payload.quantity)
+            batch_num = batch_num or batch.batch_number
+
+    computed_cost = (
+        payload.wastage_cost
+        if payload.wastage_cost is not None and payload.wastage_cost > 0
+        else round(payload.quantity * Decimal(str(item.unit_cost or 0)), 2)
+    )
+
     w = HotelInventoryWastage(
         tenant_id=_tenant_id(prop, current_user),
         property_id=payload.property_id,
         item_id=item.id,
         store_id=payload.store_id or item.store_id,
+        batch_id=payload.batch_id,
+        batch_number=batch_num or item.batch_number,
         quantity=payload.quantity,
         reason=payload.reason,
-        wastage_cost=payload.wastage_cost,
+        wastage_cost=computed_cost,
         reported_by=payload.reported_by,
         notes=payload.notes,
     )
@@ -913,12 +1013,13 @@ def record_wastage(payload: WastageCreate, db: Session = Depends(get_db), curren
         item_id=item.id,
         movement_type="Wastage",
         quantity=-payload.quantity,
+        unit_cost=item.unit_cost,
         notes=payload.reason,
         performed_by=current_user.id,
     ))
     db.commit()
     db.refresh(w)
-    return w
+    return _serialize_wastage(w, {item.id: item}, _store_map(db, payload.property_id))
 
 
 # --- 11. Physical Stock Audit ---
