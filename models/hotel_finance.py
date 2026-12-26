@@ -85,7 +85,7 @@ class HotelBanquetHall(Base):
         Returns: "Available" | "Booked" | "Quoted" | "Maintenance" | "Inactive"
         """
         # Manual override takes precedence
-        if self.status in ("Maintenance", "Inactive"):
+        if self.status in ("Dirty", "Assigned", "Cleaning", "Inspection", "Maintenance", "Inactive"):
             return self.status
         if not self.is_active:
             return "Inactive"

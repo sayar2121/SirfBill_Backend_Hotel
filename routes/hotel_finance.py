@@ -111,6 +111,36 @@ def get_trial_balance(property_id: UUID, db: Session = Depends(get_db), current_
     ]
 
 
+BLOCKED_SAME_DAY_HALL_STATUSES = ("Dirty", "Assigned", "Cleaning", "Inspection", "Maintenance", "Inactive")
+HOUSEKEEPING_HOLD_STATUSES = ("Dirty", "Assigned", "Cleaning", "Inspection")
+
+
+def _sync_post_event_hall_statuses(db: Session, property_id: Optional[UUID] = None) -> None:
+    """Transition expired Confirmed bookings to Completed and mark their halls Dirty (never Available)."""
+    today = date.today()
+    eff_end = func.coalesce(HotelEventBooking.event_end_date, HotelEventBooking.event_date)
+    q = db.query(HotelEventBooking).filter(
+        HotelEventBooking.status == "Confirmed",
+        eff_end < today,
+    )
+    if property_id is not None:
+        q = q.filter(HotelEventBooking.property_id == property_id)
+    expired = q.all()
+    if not expired:
+        return
+    hall_ids = {b.hall_id for b in expired if b.hall_id}
+    halls = {
+        h.id: h
+        for h in db.query(HotelBanquetHall).filter(HotelBanquetHall.id.in_(hall_ids)).all()
+    } if hall_ids else {}
+    for b in expired:
+        b.status = "Completed"
+        hall = halls.get(b.hall_id)
+        if hall and hall.status not in ("Maintenance", "Inactive"):
+            hall.status = "Dirty"
+    db.commit()
+
+
 # --- 2. Banquets & Events (Module 09) ---
 def _serialize_hall(
     hall: HotelBanquetHall,
@@ -118,12 +148,13 @@ def _serialize_hall(
     current_status: Optional[str] = None,
     next_booking_date: Optional[date] = None,
 ) -> dict:
-    # Determine status: manual override > computed from bookings
-    # current_status passed in is the computed booking-derived status ("Available" | "Booked" | "Quoted")
-    # hall.status is the manual override ("Available" | "Maintenance" | "Inactive")
     manual_status = hall.status or "Available"
-    if manual_status in ("Maintenance", "Inactive") or not hall.is_active:
-        final_status = manual_status if hall.is_active else "Inactive"
+    if not hall.is_active:
+        final_status = "Inactive"
+    elif manual_status in BLOCKED_SAME_DAY_HALL_STATUSES:
+        final_status = manual_status
+    elif manual_status == "Clean" and (current_status in (None, "Available")):
+        final_status = "Clean"
     else:
         final_status = current_status or "Available"
 
@@ -171,7 +202,7 @@ def _has_hall_overlap(
     eff_end = func.coalesce(HotelEventBooking.event_end_date, HotelEventBooking.event_date)
     q = db.query(HotelEventBooking.id).filter(
         HotelEventBooking.hall_id == hall_id,
-        HotelEventBooking.status.in_(["Confirmed", "Completed"]),
+        HotelEventBooking.status.in_(["Confirmed", "Quoted"]),
         HotelEventBooking.event_date <= end_date,
         eff_end >= start_date,
     )
@@ -322,23 +353,23 @@ def list_banquet_halls(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _sync_post_event_hall_statuses(db, property_id)
     q = db.query(HotelBanquetHall).filter(HotelBanquetHall.property_id == property_id)
     if building_id is not None:
         q = q.filter(HotelBanquetHall.building_id == building_id)
     if is_active is not None:
         q = q.filter(HotelBanquetHall.is_active == is_active)
     halls = q.order_by(HotelBanquetHall.name.asc()).all()
-    
-    # Compute status and next_booking_date for each hall from active bookings
+
     hall_ids = [h.id for h in halls]
     today = date.today()
-    
-    # Get all active (non-cancelled, non-completed) bookings for these halls from today onwards
+    eff_end = func.coalesce(HotelEventBooking.event_end_date, HotelEventBooking.event_date)
+
     bookings = db.query(HotelEventBooking).filter(
         HotelEventBooking.hall_id.in_(hall_ids),
-        HotelEventBooking.event_date >= today,
+        eff_end >= today,
         HotelEventBooking.status.in_(["Enquiry", "Quoted", "Confirmed"]),
-    ).order_by(HotelEventBooking.event_date.asc()).all()
+    ).order_by(HotelEventBooking.event_date.asc()).all() if hall_ids else []
     
     # Group bookings by hall_id
     from collections import defaultdict
@@ -378,9 +409,11 @@ def list_available_banquet_halls(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _sync_post_event_hall_statuses(db, property_id)
     end_dt = event_end_date or event_date
     if end_dt < event_date:
         raise HTTPException(status_code=400, detail="event_end_date must be on or after event_date")
+    today = date.today()
     eff_end = func.coalesce(HotelEventBooking.event_end_date, HotelEventBooking.event_date)
     booked_hall_ids = {
         row[0]
@@ -388,13 +421,16 @@ def list_available_banquet_halls(
             HotelEventBooking.property_id == property_id,
             HotelEventBooking.event_date <= end_dt,
             eff_end >= event_date,
-            HotelEventBooking.status.in_(["Confirmed", "Completed"]),
+            HotelEventBooking.status.in_(["Confirmed", "Quoted"]),
         ).all()
     }
     q = db.query(HotelBanquetHall).filter(
         HotelBanquetHall.property_id == property_id,
         HotelBanquetHall.is_active == True,
+        ~HotelBanquetHall.status.in_(["Maintenance", "Inactive"]),
     )
+    if event_date <= today:
+        q = q.filter(~HotelBanquetHall.status.in_(HOUSEKEEPING_HOLD_STATUSES))
     if building_id is not None:
         q = q.filter(HotelBanquetHall.building_id == building_id)
     if booked_hall_ids:
@@ -402,13 +438,12 @@ def list_available_banquet_halls(
 
     halls = q.order_by(HotelBanquetHall.name.asc()).all()
     hall_ids = [h.id for h in halls]
-    
-    # Get next booking date for each hall (after the requested event_date)
+
     next_bookings = db.query(HotelEventBooking).filter(
         HotelEventBooking.hall_id.in_(hall_ids),
-        HotelEventBooking.event_date > event_date,
+        HotelEventBooking.event_date > end_dt,
         HotelEventBooking.status.in_(["Enquiry", "Quoted", "Confirmed"]),
-    ).order_by(HotelEventBooking.hall_id.asc(), HotelEventBooking.event_date.asc()).all()
+    ).order_by(HotelEventBooking.hall_id.asc(), HotelEventBooking.event_date.asc()).all() if hall_ids else []
     
     from collections import defaultdict
     next_booking_by_hall = defaultdict(list)
@@ -490,10 +525,9 @@ def update_banquet_hall_status(
         raise HTTPException(status_code=404, detail="Banquet hall not found")
     
     hall.status = payload.status
-    # If setting to Inactive, also set is_active=False for consistency
     if payload.status == "Inactive":
         hall.is_active = False
-    elif payload.status == "Available":
+    elif payload.status in ("Clean", "Available"):
         hall.is_active = True
     
     db.commit()
@@ -707,6 +741,7 @@ def list_event_bookings(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    _sync_post_event_hall_statuses(db, property_id)
     query = db.query(HotelEventBooking).filter(HotelEventBooking.property_id == property_id)
     if building_id is not None:
         query = query.filter(HotelEventBooking.building_id == building_id)
@@ -769,6 +804,7 @@ def get_event_booking(booking_id: UUID, db: Session = Depends(get_db), current_u
 
 @router.post("/banquets/bookings", status_code=status.HTTP_201_CREATED)
 def create_event_booking(payload: EventBookingCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    _sync_post_event_hall_statuses(db, payload.property_id)
     hall = db.query(HotelBanquetHall).filter(
         HotelBanquetHall.id == payload.hall_id,
         HotelBanquetHall.property_id == payload.property_id,
@@ -776,12 +812,22 @@ def create_event_booking(payload: EventBookingCreate, db: Session = Depends(get_
     if not hall:
         raise HTTPException(status_code=404, detail="Banquet hall not found for this property")
 
+    if hall.status in ("Maintenance", "Inactive") or not hall.is_active:
+        raise HTTPException(status_code=400, detail=f"Hall is currently {hall.status or 'Inactive'} and unavailable for booking")
+
     end_dt = payload.event_end_date or payload.event_date
     days_count = _calc_days_count(payload.event_date, end_dt)
+    today = date.today()
 
-    if payload.status == "Confirmed":
+    if payload.event_date <= today and hall.status in HOUSEKEEPING_HOLD_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Hall is currently {hall.status} and must be cleaned before same-day booking",
+        )
+
+    if payload.status in ("Confirmed", "Quoted"):
         if _has_hall_overlap(db, payload.hall_id, payload.event_date, end_dt):
-            raise HTTPException(status_code=409, detail=f"Hall '{hall.name}' is already booked between {payload.event_date} and {end_dt}")
+            raise HTTPException(status_code=400, detail=f"Hall '{hall.name}' is already booked between {payload.event_date} and {end_dt}")
 
     hall_rent = payload.hall_rent
     if hall_rent is None:
@@ -858,15 +904,20 @@ def update_event_booking(
     if new_end < new_start:
         raise HTTPException(status_code=400, detail="event_end_date must be on or after event_date")
     new_status = updates.get("status", booking.status)
-    if new_status == "Confirmed":
+    if new_status in ("Confirmed", "Quoted"):
         if _has_hall_overlap(db, new_hall_id, new_start, new_end, exclude_booking_id=booking.id):
-            raise HTTPException(status_code=409, detail=f"Selected hall is already booked between {new_start} and {new_end}")
+            raise HTTPException(status_code=400, detail=f"Selected hall is already booked between {new_start} and {new_end}")
 
+    prev_status = booking.status
     for k, v in updates.items():
         setattr(booking, k, v)
     booking.event_end_date = new_end
     booking.days_count = _calc_days_count(new_start, new_end)
     _recalc_event_totals(booking)
+    if booking.status == "Completed" and prev_status != "Completed":
+        h = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == booking.hall_id).first()
+        if h and h.status not in ("Maintenance", "Inactive"):
+            h.status = "Dirty"
     db.commit()
     db.refresh(booking)
     hall = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == booking.hall_id).first()
@@ -989,6 +1040,9 @@ def collect_event_payment(
     _recalc_event_totals(booking)
     if payload.settle_and_complete and Decimal(str(booking.balance_due or 0)) <= 0:
         booking.status = "Completed"
+        h = db.query(HotelBanquetHall).filter(HotelBanquetHall.id == booking.hall_id).first()
+        if h and h.status not in ("Maintenance", "Inactive"):
+            h.status = "Dirty"
 
     db.commit()
     db.refresh(booking)

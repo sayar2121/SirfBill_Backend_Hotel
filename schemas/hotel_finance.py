@@ -82,7 +82,10 @@ class BanquetHallUpdate(BaseModel):
 
 class BanquetHallStatusUpdate(BaseModel):
     """Manual status override for a banquet hall."""
-    status: str = Field(..., pattern="^(Available|Maintenance|Inactive)$")
+    status: str = Field(
+        ...,
+        pattern="^(Dirty|Assigned|Cleaning|Inspection|Clean|Available|Maintenance|Inactive|Booked|Quoted|Reserved)$",
+    )
 
 
 class BanquetPackageCreate(BaseModel):
