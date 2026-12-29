@@ -749,6 +749,15 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_purchase_invoices ADD COLUMN IF NOT EXISTS building_id UUID;"))
         conn.execute(sa.text("ALTER TABLE hotel_supplier_payments ADD COLUMN IF NOT EXISTS building_id UUID;"))
         conn.execute(sa.text("ALTER TABLE hotel_purchase_returns ADD COLUMN IF NOT EXISTS building_id UUID;"))
+        # Housekeeping checklist, notes, damage & lost-found extensions
+        conn.execute(sa.text("ALTER TABLE hotel_housekeeping_tasks ADD COLUMN IF NOT EXISTS notes TEXT;"))
+        conn.execute(sa.text("ALTER TABLE hotel_housekeeping_tasks ADD COLUMN IF NOT EXISTS front_desk_note TEXT;"))
+        conn.execute(sa.text("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS reservation_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS guest_name VARCHAR(150);"))
+        conn.execute(sa.text("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS charge_to_guest BOOLEAN DEFAULT TRUE;"))
+        conn.execute(sa.text("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS replacement_item_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS replacement_qty NUMERIC(12, 3) DEFAULT 0;"))
+        conn.execute(sa.text("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS posted_to_folio BOOLEAN DEFAULT FALSE;"))
 
 except Exception as e:
     print(f"Schema startup migration note: {e}")

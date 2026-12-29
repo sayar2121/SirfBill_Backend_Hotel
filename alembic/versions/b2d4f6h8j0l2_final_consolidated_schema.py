@@ -1633,6 +1633,28 @@ def upgrade() -> None:
     op.execute("ALTER TABLE hotel_purchase_invoices ADD COLUMN IF NOT EXISTS building_id UUID;")
     op.execute("ALTER TABLE hotel_supplier_payments ADD COLUMN IF NOT EXISTS building_id UUID;")
     op.execute("ALTER TABLE hotel_purchase_returns ADD COLUMN IF NOT EXISTS building_id UUID;")
+    op.execute("""
+        CREATE TABLE IF NOT EXISTS hotel_housekeeping_notes (
+            id UUID PRIMARY KEY,
+            property_id UUID NOT NULL REFERENCES hotel_properties(id) ON DELETE CASCADE,
+            reservation_id UUID NOT NULL REFERENCES hotel_reservations(id) ON DELETE CASCADE,
+            room_id UUID REFERENCES hotel_rooms(id) ON DELETE SET NULL,
+            room_number VARCHAR(30),
+            note_type VARCHAR(40) NOT NULL,
+            note TEXT NOT NULL,
+            amount NUMERIC(12, 2) NOT NULL DEFAULT 0,
+            created_by UUID,
+            created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+        );
+    """)
+    op.execute("ALTER TABLE hotel_housekeeping_tasks ADD COLUMN IF NOT EXISTS notes TEXT;")
+    op.execute("ALTER TABLE hotel_housekeeping_tasks ADD COLUMN IF NOT EXISTS front_desk_note TEXT;")
+    op.execute("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS reservation_id UUID;")
+    op.execute("ALTER TABLE hotel_lost_and_found ADD COLUMN IF NOT EXISTS guest_name VARCHAR(150);")
+    op.execute("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS charge_to_guest BOOLEAN DEFAULT TRUE;")
+    op.execute("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS replacement_item_id UUID;")
+    op.execute("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS replacement_qty NUMERIC(12, 3) DEFAULT 0;")
+    op.execute("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS posted_to_folio BOOLEAN DEFAULT FALSE;")
 
     # Drop legacy non-hotel tables so fresh migrations stay Hotel-only
     op.execute("""

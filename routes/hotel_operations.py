@@ -1,4 +1,5 @@
 import uuid
+from decimal import Decimal
 from typing import Dict, List, Optional
 from uuid import UUID
 
@@ -9,8 +10,11 @@ from dependencies import assert_building_access, get_current_user, resolve_effec
 from utils.hotel_room_helper import effective_room_status, get_room_reservation_flags_map
 from models.database import get_db
 from models.user import User
-from models.hotel_property import HotelRoom
+from models.hotel_property import HotelProperty, HotelRoom
+from models.hotel_guest import HotelGuest
 from models.hotel_reservation import HotelFolio, HotelFolioItem, HotelReservation, HotelReservationRoom
+from models.hotel_finance import HotelInventoryItem, HotelStockLedger
+from models.hotel_inventory import HotelInventoryStore, HotelInventoryConsumption
 from models.hotel_staff import HotelStaffMember
 from models.hotel_operations import (
     HotelHousekeepingTask,
@@ -20,13 +24,16 @@ from models.hotel_operations import (
     HotelHousekeepingLinen,
     HotelHousekeepingMinibar,
     HotelHousekeepingDamageReport,
+    HotelHousekeepingNote,
 )
 from schemas.hotel_operations import (
     HousekeepingTaskCreate,
     HousekeepingStatusUpdate,
+    HousekeepingConsumablesCreate,
     LostAndFoundCreate,
     LostAndFoundStatusUpdate,
     LinenCreate,
+    LinenUpdate,
     MinibarCreate,
     DamageReportCreate,
     DamageReportStatusUpdate,
@@ -151,6 +158,135 @@ def _sync_staff_housekeeping_status(
         staff.current_assignment_label = None
 
 
+def _find_active_checked_in_reservation(
+    db: Session,
+    property_id: UUID,
+    room_id: Optional[UUID] = None,
+    room_number: Optional[str] = None,
+) -> tuple[Optional[HotelReservation], Optional[HotelRoom]]:
+    room = None
+    if room_id:
+        room = db.query(HotelRoom).filter(HotelRoom.id == room_id).first()
+    elif room_number:
+        room = db.query(HotelRoom).filter(HotelRoom.property_id == property_id, HotelRoom.room_number == room_number).first()
+    if not room:
+        return None, None
+    res = (
+        db.query(HotelReservation)
+        .join(HotelReservationRoom, HotelReservationRoom.reservation_id == HotelReservation.id)
+        .filter(
+            HotelReservation.property_id == property_id,
+            HotelReservation.status == "CheckedIn",
+            HotelReservationRoom.room_id == room.id,
+        )
+        .order_by(HotelReservation.actual_check_in_at.desc().nullslast(), HotelReservation.created_at.desc())
+        .first()
+    )
+    return res, room
+
+
+def _deduct_inventory_stock(
+    db: Session,
+    property_id: UUID,
+    item_id: UUID,
+    qty: Decimal,
+    store_id: Optional[UUID],
+    reference_type: str,
+    reference_id: str,
+    notes: Optional[str],
+    current_user: User,
+) -> HotelInventoryItem:
+    item = db.query(HotelInventoryItem).filter(HotelInventoryItem.id == item_id).with_for_update().first()
+    if not item:
+        raise HTTPException(status_code=404, detail=f"Inventory item {item_id} not found")
+    target_store_id = store_id or item.store_id
+    if store_id and item.store_id != store_id:
+        match = (
+            db.query(HotelInventoryItem)
+            .filter(
+                HotelInventoryItem.property_id == property_id,
+                HotelInventoryItem.store_id == store_id,
+                HotelInventoryItem.name == item.name,
+            )
+            .with_for_update()
+            .first()
+        )
+        if match:
+            item = match
+
+    curr = Decimal(str(item.current_stock or 0))
+    if curr < qty:
+        raise HTTPException(status_code=400, detail=f"Insufficient stock for {item.name} (available: {curr})")
+    item.current_stock = curr - qty
+
+    tenant_id = current_user.tenant_id or item.tenant_id
+    db.add(HotelStockLedger(
+        tenant_id=tenant_id,
+        property_id=property_id,
+        store_id=target_store_id,
+        item_id=item.id,
+        movement_type="OUT",
+        quantity=qty,
+        unit_cost=item.unit_cost,
+        reference=reference_type,
+        reference_no=reference_id,
+        department="Housekeeping",
+        notes=notes,
+        performed_by=current_user.id,
+    ))
+    db.add(HotelInventoryConsumption(
+        tenant_id=tenant_id,
+        property_id=property_id,
+        store_id=target_store_id,
+        item_id=item.id,
+        department="Housekeeping",
+        quantity=qty,
+        reference_type=reference_type,
+        reference_id=reference_id,
+        notes=notes,
+        performed_by=current_user.id,
+    ))
+    return item
+
+
+def _post_housekeeping_charge_to_folio(
+    db: Session,
+    property_id: UUID,
+    reservation: Optional[HotelReservation],
+    room: Optional[HotelRoom],
+    note_type: str,
+    description: str,
+    amount: Decimal,
+    reference_id: str,
+    current_user: User,
+) -> None:
+    if not reservation:
+        return
+    db.add(HotelHousekeepingNote(
+        property_id=property_id,
+        reservation_id=reservation.id,
+        room_id=room.id if room else None,
+        room_number=room.room_number if room else None,
+        note_type=note_type,
+        note=description,
+        amount=amount,
+        created_by=current_user.id,
+    ))
+    if amount > 0:
+        folio = db.query(HotelFolio).filter(HotelFolio.reservation_id == reservation.id).first()
+        if folio:
+            db.add(HotelFolioItem(
+                folio_id=folio.id,
+                source_module=f"Housekeeping{note_type}",
+                reference_id=reference_id,
+                description=description,
+                amount=amount,
+                posted_by=current_user.id,
+            ))
+            folio.total_charges = Decimal(str(folio.total_charges or 0)) + amount
+            folio.balance_due = folio.total_charges + Decimal(str(folio.total_taxes or 0)) - Decimal(str(folio.total_payments or 0))
+
+
 @router.post("/housekeeping/tasks", status_code=status.HTTP_201_CREATED)
 def create_housekeeping_task(
     payload: HousekeepingTaskCreate,
@@ -160,13 +296,25 @@ def create_housekeeping_task(
     data = payload.model_dump()
     if not data.get("cleaning_type"):
         data["cleaning_type"] = data.get("task_type", "Checkout")
+    if data.get("checklist") is None:
+        data["checklist"] = {}
     if not data.get("room_number"):
         rm = db.query(HotelRoom).filter(HotelRoom.id == payload.room_id).first()
         if rm:
             data["room_number"] = rm.room_number
     task = HotelHousekeepingTask(**data)
     db.add(task)
+    db.flush()
     _sync_staff_housekeeping_status(db, task.assigned_to, task.status, task.room_number)
+
+    fd_note = payload.front_desk_note or payload.notes
+    if fd_note:
+        res, room = _find_active_checked_in_reservation(db, payload.property_id, room_id=payload.room_id)
+        if res:
+            _post_housekeeping_charge_to_folio(
+                db, payload.property_id, res, room, "Checklist", fd_note, Decimal("0.00"), str(task.id), current_user
+            )
+
     db.commit()
     db.refresh(task)
     return task
@@ -192,6 +340,10 @@ async def update_housekeeping_status(
         task.minibar_items = payload.minibar_items
     if payload.damage_notes is not None:
         task.damage_notes = payload.damage_notes
+    if payload.notes is not None:
+        task.notes = payload.notes
+    if payload.front_desk_note is not None:
+        task.front_desk_note = payload.front_desk_note
 
     room = db.query(HotelRoom).filter(HotelRoom.id == task.room_id).first()
     if room and payload.status in ("Dirty", "Cleaning", "Clean", "Inspected", "Available"):
@@ -199,6 +351,14 @@ async def update_housekeeping_status(
 
     room_number = task.room_number or (room.room_number if room else None)
     _sync_staff_housekeeping_status(db, task.assigned_to, payload.status, room_number)
+
+    fd_note = payload.front_desk_note or payload.notes
+    if fd_note:
+        res, rm = _find_active_checked_in_reservation(db, task.property_id, room_id=task.room_id)
+        if res:
+            _post_housekeeping_charge_to_folio(
+                db, task.property_id, res, rm, "Checklist", fd_note, Decimal("0.00"), str(task.id), current_user
+            )
 
     db.commit()
     db.refresh(task)
@@ -210,6 +370,73 @@ async def update_housekeeping_status(
     return task
 
 
+@router.post("/housekeeping/consumables", status_code=status.HTTP_201_CREATED)
+def record_housekeeping_consumables(
+    payload: HousekeepingConsumablesCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    res, room = _find_active_checked_in_reservation(db, payload.property_id, room_id=payload.room_id, room_number=payload.room_number)
+    ref_id = f"HK-REFILL-{uuid.uuid4().hex[:6].upper()}"
+    results = []
+    total_charged = Decimal("0.00")
+
+    for entry in payload.items:
+        item = _deduct_inventory_stock(
+            db,
+            payload.property_id,
+            entry.item_id,
+            entry.quantity,
+            payload.store_id,
+            "HousekeepingRefill",
+            ref_id,
+            payload.notes or f"Room {payload.room_number or (room.room_number if room else '')} refill",
+            current_user,
+        )
+        line_charge = Decimal("0.00")
+        if entry.charge_to_guest and entry.unit_price > 0:
+            line_charge = round(entry.quantity * entry.unit_price, 2)
+            total_charged += line_charge
+            if res:
+                _post_housekeeping_charge_to_folio(
+                    db,
+                    payload.property_id,
+                    res,
+                    room,
+                    "Consumable",
+                    f"Room Consumable: {item.name} x{entry.quantity}",
+                    line_charge,
+                    f"{ref_id}-{item.id}",
+                    current_user,
+                )
+        results.append({
+            "item_id": str(item.id),
+            "item_name": item.name,
+            "quantity": float(entry.quantity),
+            "remaining_stock": float(item.current_stock),
+            "charged_amount": float(line_charge),
+        })
+
+    db.commit()
+    return {
+        "reference_id": ref_id,
+        "room_id": str(payload.room_id),
+        "reservation_id": str(res.id) if res else None,
+        "total_charged": float(total_charged),
+        "items": results,
+    }
+
+
+@router.post("/housekeeping/tasks/{task_id}/refill", status_code=status.HTTP_201_CREATED)
+def record_task_refill(
+    task_id: UUID,
+    payload: HousekeepingConsumablesCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return record_housekeeping_consumables(payload, db, current_user)
+
+
 @router.get("/housekeeping/linen")
 def list_housekeeping_linen(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     return db.query(HotelHousekeepingLinen).filter(HotelHousekeepingLinen.property_id == property_id).order_by(HotelHousekeepingLinen.item_name.asc()).all()
@@ -217,11 +444,54 @@ def list_housekeeping_linen(property_id: UUID, db: Session = Depends(get_db), cu
 
 @router.post("/housekeeping/linen", status_code=status.HTTP_201_CREATED)
 def create_or_update_housekeeping_linen(payload: LinenCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    item = HotelHousekeepingLinen(**payload.model_dump())
+    data = payload.model_dump(exclude={"inventory_item_id", "deduct_qty", "store_id"})
+    item = HotelHousekeepingLinen(**data)
     db.add(item)
+    db.flush()
+    if payload.inventory_item_id and payload.deduct_qty and payload.deduct_qty > 0:
+        _deduct_inventory_stock(
+            db,
+            payload.property_id,
+            payload.inventory_item_id,
+            Decimal(str(payload.deduct_qty)),
+            payload.store_id,
+            "HousekeepingLinen",
+            str(item.id),
+            payload.notes or f"Linen issue/damage: {payload.item_name}",
+            current_user,
+        )
     db.commit()
     db.refresh(item)
     return item
+
+
+@router.patch("/housekeeping/linen/{linen_id}")
+def update_housekeeping_linen(
+    linen_id: UUID,
+    payload: LinenUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    linen = db.query(HotelHousekeepingLinen).filter(HotelHousekeepingLinen.id == linen_id).first()
+    if not linen:
+        raise HTTPException(status_code=404, detail="Linen record not found")
+    for k, v in payload.model_dump(exclude_unset=True, exclude={"inventory_item_id", "deduct_qty", "store_id"}).items():
+        setattr(linen, k, v)
+    if payload.inventory_item_id and payload.deduct_qty and payload.deduct_qty > 0:
+        _deduct_inventory_stock(
+            db,
+            linen.property_id,
+            payload.inventory_item_id,
+            Decimal(str(payload.deduct_qty)),
+            payload.store_id,
+            "HousekeepingLinen",
+            str(linen.id),
+            payload.notes or f"Linen update: {linen.item_name}",
+            current_user,
+        )
+    db.commit()
+    db.refresh(linen)
+    return linen
 
 
 @router.get("/housekeeping/minibar")
@@ -231,8 +501,55 @@ def list_housekeeping_minibar(property_id: UUID, db: Session = Depends(get_db), 
 
 @router.post("/housekeeping/minibar", status_code=status.HTTP_201_CREATED)
 def create_housekeeping_minibar(payload: MinibarCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    entry = HotelHousekeepingMinibar(**payload.model_dump(), recorded_by=current_user.id)
+    computed_amt = Decimal(str(payload.amount or 0))
+    entry_id = uuid.uuid4()
+    if payload.items:
+        item_total = Decimal("0.00")
+        for it in payload.items:
+            qty = Decimal(str(it.get("quantity", 1)))
+            price = Decimal(str(it.get("unit_price", 0)))
+            item_total += qty * price
+            if it.get("item_id"):
+                _deduct_inventory_stock(
+                    db,
+                    payload.property_id,
+                    UUID(str(it["item_id"])),
+                    qty,
+                    payload.store_id,
+                    "HousekeepingMinibar",
+                    str(entry_id),
+                    f"Minibar room {payload.room_number}: {it.get('name', '')}",
+                    current_user,
+                )
+        if computed_amt == 0 and item_total > 0:
+            computed_amt = round(item_total, 2)
+
+    entry = HotelHousekeepingMinibar(
+        id=entry_id,
+        property_id=payload.property_id,
+        room_id=payload.room_id,
+        room_number=payload.room_number,
+        items_summary=payload.items_summary,
+        amount=computed_amt,
+        recorded_by=current_user.id,
+    )
     db.add(entry)
+
+    if payload.charge_to_guest and computed_amt > 0:
+        res, room = _find_active_checked_in_reservation(db, payload.property_id, room_id=payload.room_id, room_number=payload.room_number)
+        if res:
+            _post_housekeeping_charge_to_folio(
+                db,
+                payload.property_id,
+                res,
+                room,
+                "Minibar",
+                f"Minibar: {payload.items_summary}",
+                computed_amt,
+                str(entry.id),
+                current_user,
+            )
+
     db.commit()
     db.refresh(entry)
     return entry
@@ -249,7 +566,31 @@ def log_lost_and_found(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    entry = HotelLostAndFound(**payload.model_dump(), found_by=current_user.id)
+    reservation_id = None
+    guest_name = None
+    if payload.room_id:
+        res = (
+            db.query(HotelReservation)
+            .join(HotelReservationRoom, HotelReservationRoom.reservation_id == HotelReservation.id)
+            .filter(
+                HotelReservation.property_id == payload.property_id,
+                HotelReservation.status.in_(["CheckedIn", "CheckedOut"]),
+                HotelReservationRoom.room_id == payload.room_id,
+            )
+            .order_by(HotelReservation.actual_check_in_at.desc().nullslast(), HotelReservation.created_at.desc())
+            .first()
+        )
+        if res:
+            reservation_id = res.id
+            g = db.query(HotelGuest).filter(HotelGuest.id == res.guest_id).first()
+            guest_name = g.full_name if g else None
+
+    entry = HotelLostAndFound(
+        **payload.model_dump(),
+        reservation_id=reservation_id,
+        guest_name=guest_name,
+        found_by=current_user.id,
+    )
     db.add(entry)
     db.commit()
     db.refresh(entry)
@@ -274,7 +615,54 @@ def list_damage_reports(property_id: UUID, db: Session = Depends(get_db), curren
 
 @router.post("/housekeeping/damage-reports", status_code=status.HTTP_201_CREATED)
 def create_damage_report(payload: DamageReportCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    report = HotelHousekeepingDamageReport(**payload.model_dump(), reported_by=current_user.id)
+    report_id = uuid.uuid4()
+    if payload.replacement_item_id and payload.replacement_qty and payload.replacement_qty > 0:
+        _deduct_inventory_stock(
+            db,
+            payload.property_id,
+            payload.replacement_item_id,
+            payload.replacement_qty,
+            None,
+            "HousekeepingDamage",
+            str(report_id),
+            f"Damage replacement: {payload.item_name}",
+            current_user,
+        )
+
+    report = HotelHousekeepingDamageReport(
+        id=report_id,
+        property_id=payload.property_id,
+        room_id=payload.room_id,
+        room_number=payload.room_number,
+        item_name=payload.item_name,
+        description=payload.description,
+        estimated_cost=payload.estimated_cost,
+        severity=payload.severity,
+        charge_to_guest=payload.charge_to_guest,
+        replacement_item_id=payload.replacement_item_id,
+        replacement_qty=payload.replacement_qty or Decimal("0"),
+        posted_to_folio=False,
+        reported_by=current_user.id,
+    )
+
+    if payload.charge_to_guest and payload.estimated_cost > 0:
+        res, room = _find_active_checked_in_reservation(db, payload.property_id, room_id=payload.room_id, room_number=payload.room_number)
+        if res:
+            desc = f"Damage / Missing: {payload.item_name}" + (f" ({payload.description})" if payload.description else "")
+            _post_housekeeping_charge_to_folio(
+                db,
+                payload.property_id,
+                res,
+                room,
+                "Damage",
+                desc,
+                payload.estimated_cost,
+                str(report_id),
+                current_user,
+            )
+            report.posted_to_folio = True
+            report.status = "ChargedToGuest"
+
     db.add(report)
     db.commit()
     db.refresh(report)
@@ -287,6 +675,22 @@ def update_damage_report_status(report_id: UUID, payload: DamageReportStatusUpda
     if not report:
         raise HTTPException(status_code=404, detail="Damage report not found")
     report.status = payload.status
+    if payload.status == "ChargedToGuest" and not report.posted_to_folio and Decimal(str(report.estimated_cost or 0)) > 0:
+        res, room = _find_active_checked_in_reservation(db, report.property_id, room_id=report.room_id, room_number=report.room_number)
+        if res:
+            desc = f"Damage / Missing: {report.item_name}" + (f" ({report.description})" if report.description else "")
+            _post_housekeeping_charge_to_folio(
+                db,
+                report.property_id,
+                res,
+                room,
+                "Damage",
+                desc,
+                Decimal(str(report.estimated_cost)),
+                str(report.id),
+                current_user,
+            )
+            report.posted_to_folio = True
     db.commit()
     db.refresh(report)
     return report

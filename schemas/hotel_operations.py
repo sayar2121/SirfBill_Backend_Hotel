@@ -1,5 +1,5 @@
 from decimal import Decimal
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Union
 from uuid import UUID
 from pydantic import BaseModel, Field
 
@@ -13,14 +13,37 @@ class HousekeepingTaskCreate(BaseModel):
     assigned_to: Optional[UUID] = None
     assigned_staff: Optional[str] = None
     status: str = "Dirty"
+    checklist: Optional[Union[Dict[str, bool], List[Dict[str, Any]]]] = None
+    minibar_items: Optional[List[Dict[str, Any]]] = None
+    damage_notes: Optional[str] = None
+    notes: Optional[str] = None
+    front_desk_note: Optional[str] = None
 
 
 class HousekeepingStatusUpdate(BaseModel):
     status: str  # Dirty, Assigned, Cleaning, Inspection, Clean, Available
     assigned_to: Optional[UUID] = None
-    checklist: Optional[List[Dict[str, Any]]] = None
+    checklist: Optional[Union[Dict[str, bool], List[Dict[str, Any]]]] = None
     minibar_items: Optional[List[Dict[str, Any]]] = None
     damage_notes: Optional[str] = None
+    notes: Optional[str] = None
+    front_desk_note: Optional[str] = None
+
+
+class HousekeepingConsumableItemInput(BaseModel):
+    item_id: UUID
+    quantity: Decimal = Field(..., gt=Decimal("0"))
+    charge_to_guest: bool = False
+    unit_price: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+
+
+class HousekeepingConsumablesCreate(BaseModel):
+    property_id: UUID
+    room_id: UUID
+    room_number: Optional[str] = None
+    store_id: Optional[UUID] = None
+    items: List[HousekeepingConsumableItemInput]
+    notes: Optional[str] = None
 
 
 class LostAndFoundCreate(BaseModel):
@@ -44,6 +67,19 @@ class LinenCreate(BaseModel):
     laundry_count: int = Field(default=0, ge=0)
     damaged_count: int = Field(default=0, ge=0)
     notes: Optional[str] = None
+    inventory_item_id: Optional[UUID] = None
+    deduct_qty: Optional[int] = Field(default=None, ge=0)
+    store_id: Optional[UUID] = None
+
+
+class LinenUpdate(BaseModel):
+    clean_count: Optional[int] = Field(default=None, ge=0)
+    laundry_count: Optional[int] = Field(default=None, ge=0)
+    damaged_count: Optional[int] = Field(default=None, ge=0)
+    notes: Optional[str] = None
+    inventory_item_id: Optional[UUID] = None
+    deduct_qty: Optional[int] = Field(default=None, ge=0)
+    store_id: Optional[UUID] = None
 
 
 class MinibarCreate(BaseModel):
@@ -52,6 +88,9 @@ class MinibarCreate(BaseModel):
     room_number: str
     items_summary: str
     amount: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    items: Optional[List[Dict[str, Any]]] = None
+    store_id: Optional[UUID] = None
+    charge_to_guest: bool = True
 
 
 class DamageReportCreate(BaseModel):
@@ -62,6 +101,9 @@ class DamageReportCreate(BaseModel):
     description: Optional[str] = None
     estimated_cost: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
     severity: str = "Medium"  # Low, Medium, High
+    charge_to_guest: bool = True
+    replacement_item_id: Optional[UUID] = None
+    replacement_qty: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
 
 
 class DamageReportStatusUpdate(BaseModel):

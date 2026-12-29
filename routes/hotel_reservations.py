@@ -31,6 +31,7 @@ from models.hotel_reservation_sources import (
     HotelReservationSourceType,
 )
 from models.hotel_property import HotelRoom
+from models.hotel_operations import HotelHousekeepingNote, HotelLostAndFound
 from schemas.hotel import (
     # Corporate
     CorporateCreate,
@@ -1088,7 +1089,21 @@ def get_reservation(reservation_id: UUID, db: Session = Depends(get_db), current
     travel_agent = db.query(HotelTravelAgent).filter(HotelTravelAgent.id == res.travel_agent_id).first() if res.travel_agent_id else None
     ota = db.query(HotelOTA).filter(HotelOTA.id == res.ota_id).first() if res.ota_id else None
     group = db.query(HotelGroupBooking).filter(HotelGroupBooking.id == res.group_booking_id).first() if res.group_booking_id else None
-    
+    hk_notes = (
+        db.query(HotelHousekeepingNote)
+        .filter(HotelHousekeepingNote.reservation_id == res.id)
+        .order_by(HotelHousekeepingNote.created_at.desc())
+        .all()
+    )
+    lost_items = (
+        db.query(HotelLostAndFound)
+        .filter(HotelLostAndFound.reservation_id == res.id)
+        .order_by(HotelLostAndFound.created_at.desc())
+        .all()
+    )
+    folio_items = list(res.folio.items) if res.folio else []
+    folio_payments = list(res.folio.payments) if res.folio else []
+
     return {
         "reservation": res,
         "guest": guest,
@@ -1098,6 +1113,20 @@ def get_reservation(reservation_id: UUID, db: Session = Depends(get_db), current
         "group_booking": group,
         "rooms": res.rooms,
         "folio": res.folio,
+        "folio_items": folio_items,
+        "folio_payments": folio_payments,
+        "housekeeping_notes": [
+            {
+                "id": str(n.id),
+                "type": n.note_type,
+                "note": n.note,
+                "amount": float(n.amount or 0),
+                "room_number": n.room_number,
+                "created_at": n.created_at.isoformat() if n.created_at else None,
+            }
+            for n in hk_notes
+        ],
+        "lost_and_found": lost_items,
     }
 
 

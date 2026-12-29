@@ -46,6 +46,7 @@ from .hotel_operations import (
     HotelHousekeepingLinen,
     HotelHousekeepingMinibar,
     HotelHousekeepingDamageReport,
+    HotelHousekeepingNote,
 )
 from .hotel_staff import (
     HotelStaffMember,
