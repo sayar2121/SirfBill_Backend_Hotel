@@ -1,7 +1,7 @@
 from decimal import Decimal
 from typing import Optional, List, Dict, Any, Union
 from uuid import UUID
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 
 class HousekeepingTaskCreate(BaseModel):
@@ -97,6 +97,7 @@ class DamageReportCreate(BaseModel):
     property_id: UUID
     room_id: Optional[UUID] = None
     room_number: Optional[str] = None
+    reservation_id: Optional[UUID] = None
     item_name: str
     description: Optional[str] = None
     estimated_cost: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
@@ -108,6 +109,18 @@ class DamageReportCreate(BaseModel):
 
 class DamageReportStatusUpdate(BaseModel):
     status: str  # Reported, InProgress, Resolved, ChargedToGuest
+
+
+class DamageNoticeEmailRequest(BaseModel):
+    property_id: UUID
+    reservation_id: UUID
+    room_number: Optional[str] = None
+    guest_name: str
+    guest_email: EmailStr
+    amount: Decimal = Field(..., ge=Decimal("0"))
+    item_details: str
+    subject: str
+    message: str
 
 
 class RoomServiceOrderCreate(BaseModel):

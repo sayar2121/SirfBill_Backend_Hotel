@@ -165,3 +165,29 @@ def send_po_email_with_pdf(
             server.login(smtp_user, smtp_pass)
         server.send_message(msg)
     return True, None
+
+
+def send_plain_email(to_email: str, subject: str, body: str) -> None:
+    """Send a plain-text email via configured SMTP; raises ValueError if SMTP is not configured."""
+    smtp_host = os.getenv("SMTP_HOST")
+    if not smtp_host:
+        raise ValueError("SMTP is not configured on the server (SMTP_HOST is missing)")
+
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user = os.getenv("SMTP_USER", "")
+    smtp_pass = os.getenv("SMTP_PASSWORD", "")
+    from_email = os.getenv("SMTP_FROM_EMAIL", smtp_user or "noreply@sirfbill.com")
+    use_tls = os.getenv("SMTP_USE_TLS", "true").lower() == "true"
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = from_email
+    msg["To"] = to_email
+    msg.set_content(body)
+
+    with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+        if use_tls:
+            server.starttls()
+        if smtp_user and smtp_pass:
+            server.login(smtp_user, smtp_pass)
+        server.send_message(msg)

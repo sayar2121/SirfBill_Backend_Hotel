@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from sqlalchemy.orm import Session
 
 from dependencies import assert_building_access, get_current_user, resolve_effective_building_id
+from utils.hotel_po_pdf import send_plain_email
 from utils.hotel_room_helper import effective_room_status, get_room_reservation_flags_map
 from models.database import get_db
 from models.user import User
@@ -37,6 +38,7 @@ from schemas.hotel_operations import (
     MinibarCreate,
     DamageReportCreate,
     DamageReportStatusUpdate,
+    DamageNoticeEmailRequest,
     RoomServiceOrderCreate,
     RoomServiceStatusUpdate,
     MaintenanceTicketCreate,
@@ -645,31 +647,92 @@ def create_damage_report(payload: DamageReportCreate, db: Session = Depends(get_
         reported_by=current_user.id,
     )
 
-    if payload.charge_to_guest and payload.estimated_cost > 0:
+    res = None
+    room = None
+    if payload.reservation_id:
+        res = db.query(HotelReservation).filter(
+            HotelReservation.id == payload.reservation_id,
+            HotelReservation.property_id == payload.property_id,
+        ).first()
+        if not res:
+            raise HTTPException(status_code=404, detail="Reservation not found")
+        if payload.room_id:
+            room = db.query(HotelRoom).filter(HotelRoom.id == payload.room_id).first()
+        elif res.rooms and res.rooms[0].room_id:
+            room = db.query(HotelRoom).filter(HotelRoom.id == res.rooms[0].room_id).first()
+        report.reservation_id = res.id
+        g = db.query(HotelGuest).filter(HotelGuest.id == res.guest_id).first()
+        report.guest_name = g.full_name if g else None
+    elif payload.charge_to_guest and payload.estimated_cost > 0:
         res, room = _find_active_checked_in_reservation(db, payload.property_id, room_id=payload.room_id, room_number=payload.room_number)
         if res:
             report.reservation_id = res.id
             g = db.query(HotelGuest).filter(HotelGuest.id == res.guest_id).first()
             report.guest_name = g.full_name if g else None
-            desc = f"Damage / Missing: {payload.item_name}" + (f" ({payload.description})" if payload.description else "")
-            _post_housekeeping_charge_to_folio(
-                db,
-                payload.property_id,
-                res,
-                room,
-                "Damage",
-                desc,
-                payload.estimated_cost,
-                str(report_id),
-                current_user,
-            )
-            report.posted_to_folio = True
-            report.status = "ChargedToGuest"
+
+    if payload.charge_to_guest and payload.estimated_cost > 0 and res:
+        desc = f"Damage / Missing: {payload.item_name}" + (f" ({payload.description})" if payload.description else "")
+        _post_housekeeping_charge_to_folio(
+            db,
+            payload.property_id,
+            res,
+            room,
+            "Damage",
+            desc,
+            payload.estimated_cost,
+            str(report_id),
+            current_user,
+        )
+        report.posted_to_folio = True
+        report.status = "ChargedToGuest"
 
     db.add(report)
     db.commit()
     db.refresh(report)
     return report
+
+
+@router.post("/housekeeping/damage-notice-email")
+def send_damage_notice_email(
+    payload: DamageNoticeEmailRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    prop = db.query(HotelProperty).filter(HotelProperty.id == payload.property_id).first()
+    if not prop:
+        raise HTTPException(status_code=404, detail="Property not found")
+    if current_user.tenant_id and prop.tenant_id != current_user.tenant_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this property")
+
+    body = (
+        f"Dear {payload.guest_name},\n\n"
+        f"{payload.message}\n\n"
+        f"Property: {prop.name}\n"
+        f"Room: {payload.room_number or 'N/A'}\n"
+        f"Item Details: {payload.item_details}\n"
+        f"Payable Amount: INR {float(payload.amount):.2f}\n\n"
+        f"Notice: Failure to settle the above damage / missing item charges promptly may result in formal legal action / police complaint.\n\n"
+        f"Regards,\n{prop.name}"
+    )
+    try:
+        send_plain_email(str(payload.guest_email), payload.subject, body)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to send email: {exc}")
+
+    res = db.query(HotelReservation).filter(HotelReservation.id == payload.reservation_id).first()
+    if res:
+        db.add(HotelHousekeepingNote(
+            property_id=payload.property_id,
+            reservation_id=res.id,
+            room_number=payload.room_number,
+            note_type="Damage",
+            note=f"Warning email sent to {payload.guest_email}: {payload.item_details} (INR {float(payload.amount):.2f})",
+            amount=Decimal("0.00"),
+            created_by=current_user.id,
+        ))
+        db.commit()
+
+    return {"status": "Sent", "guest_email": str(payload.guest_email)}
 
 
 @router.patch("/housekeeping/damage-reports/{report_id}")
