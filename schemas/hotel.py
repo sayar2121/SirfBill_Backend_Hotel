@@ -596,6 +596,15 @@ class CheckoutSettlementRequest(BaseModel):
     reference_no: Optional[str] = None
 
 
+class FolioItemCreate(BaseModel):
+    item_type: str = "Other"
+    description: str
+    quantity: Decimal = Field(default=Decimal("1.0"), gt=Decimal("0"))
+    unit_price: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    amount: Optional[Decimal] = Field(default=None, ge=Decimal("0"))
+    notes: Optional[str] = None
+
+
 # Import datetime for response schemas
 from datetime import datetime
 

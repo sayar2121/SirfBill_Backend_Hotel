@@ -1657,6 +1657,10 @@ def upgrade() -> None:
     op.execute("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS posted_to_folio BOOLEAN DEFAULT FALSE;")
     op.execute("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS reservation_id UUID;")
     op.execute("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS guest_name VARCHAR(150);")
+    op.execute("ALTER TABLE hotel_folio_items ADD COLUMN IF NOT EXISTS item_type VARCHAR(60);")
+    op.execute("ALTER TABLE hotel_folio_items ADD COLUMN IF NOT EXISTS quantity NUMERIC(10, 2) DEFAULT 1;")
+    op.execute("ALTER TABLE hotel_folio_items ADD COLUMN IF NOT EXISTS unit_price NUMERIC(12, 2) DEFAULT 0;")
+    op.execute("ALTER TABLE hotel_folio_items ADD COLUMN IF NOT EXISTS notes TEXT;")
 
     # Drop legacy non-hotel tables so fresh migrations stay Hotel-only
     op.execute("""

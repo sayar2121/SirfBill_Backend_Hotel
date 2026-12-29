@@ -875,6 +875,13 @@ def _build_receipt_bundle(db: Session, res: HotelReservation) -> dict:
     prop = db.query(HotelProperty).filter(HotelProperty.id == res.property_id).first()
     guest = db.query(HotelGuest).filter(HotelGuest.id == res.guest_id).first()
     folio = res.folio
+    folio_items = (
+        db.query(HotelFolioItem)
+        .filter(HotelFolioItem.folio_id == folio.id)
+        .order_by(HotelFolioItem.posted_at.asc())
+        .all()
+        if folio else []
+    )
     payments = (
         db.query(HotelPayment)
         .filter(HotelPayment.folio_id == folio.id)
@@ -898,7 +905,7 @@ def _build_receipt_bundle(db: Session, res: HotelReservation) -> dict:
             "pricing_adjustment_amount": float(rr.pricing_adjustment_amount or 0),
         })
 
-    receipt_url = generate_reservation_receipt_pdf(prop, guest, res, folio, room_lines, payments)
+    receipt_url = generate_reservation_receipt_pdf(prop, guest, res, folio, room_lines, payments, folio_items=folio_items)
     return {
         "receipt_url": receipt_url,
         "receipt": {
@@ -910,6 +917,19 @@ def _build_receipt_bundle(db: Session, res: HotelReservation) -> dict:
             "check_out_date": str(res.check_out_date),
             "nights": res.nights,
             "rooms": room_lines,
+            "folio_items": [
+                {
+                    "id": str(fi.id),
+                    "item_type": fi.item_type or fi.source_module,
+                    "description": fi.description,
+                    "quantity": float(fi.quantity or 1),
+                    "unit_price": float(fi.unit_price or fi.amount or 0),
+                    "amount": float(fi.amount or 0),
+                    "notes": fi.notes,
+                    "posted_at": fi.posted_at.isoformat() if fi.posted_at else None,
+                }
+                for fi in folio_items
+            ],
             "total_charges": float(folio.total_charges) if folio else 0.0,
             "total_taxes": float(folio.total_taxes) if folio else 0.0,
             "total_payments": float(folio.total_payments) if folio else 0.0,
@@ -1246,6 +1266,7 @@ def delete_reservation(
 
 
 @router.post("/{reservation_id}/check-out")
+@router.post("/{reservation_id}/checkout", include_in_schema=False)
 def check_out_guest(
     reservation_id: UUID,
     payload: CheckOutRequest,

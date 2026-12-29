@@ -8,7 +8,7 @@ from reportlab.lib.units import inch
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
 
 
-def generate_reservation_receipt_pdf(prop, guest, reservation, folio, room_lines, payments) -> str:
+def generate_reservation_receipt_pdf(prop, guest, reservation, folio, room_lines, payments, folio_items=None) -> str:
     """Generate a PDF receipt for a hotel reservation/folio and return its /uploads URL."""
     receipts_dir = os.path.join("uploads", "receipts")
     os.makedirs(receipts_dir, exist_ok=True)
@@ -90,6 +90,36 @@ def generate_reservation_receipt_pdf(prop, guest, reservation, folio, room_lines
         ("TOPPADDING", (0, 0), (-1, -1), 5),
     ]))
     elements.append(room_table)
+
+    if folio_items:
+        elements.append(Paragraph("Folio Charges Breakdown", section_style))
+        fi_rows = [["Type", "Description", "Qty", "Unit Price", "Amount"]]
+        for fi in folio_items:
+            fi_type = getattr(fi, "item_type", None) or fi.source_module or "Other"
+            qty_val = Decimal(str(getattr(fi, "quantity", None) or 1))
+            amt_val = Decimal(str(fi.amount or 0))
+            unit_val = Decimal(str(getattr(fi, "unit_price", None) or 0))
+            if unit_val == 0 and qty_val > 0:
+                unit_val = (amt_val / qty_val).quantize(Decimal("0.01"))
+            fi_rows.append([
+                str(fi_type),
+                str(fi.description or ""),
+                f"{qty_val:.2f}",
+                f"INR {unit_val:.2f}",
+                f"INR {amt_val:.2f}",
+            ])
+        fi_table = Table(fi_rows, colWidths=[1.3 * inch, 2.7 * inch, 0.7 * inch, 1.1 * inch, 1.2 * inch])
+        fi_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+            ("ALIGN", (2, 1), (-1, -1), "RIGHT"),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.lightgrey),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        elements.append(fi_table)
 
     elements.append(Paragraph("Payment Summary", section_style))
     total_charges = folio.total_charges if folio else Decimal("0.00")

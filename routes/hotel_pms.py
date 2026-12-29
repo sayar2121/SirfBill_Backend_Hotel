@@ -56,6 +56,7 @@ from schemas.hotel import (
     StayExtensionRequest,
     RestaurantRoomPostingRequest,
     CheckoutSettlementRequest,
+    FolioItemCreate,
     FloorCreate,
     FloorUpdate,
     FloorResponse,
@@ -3027,6 +3028,85 @@ def post_restaurant_bill_to_room(payload: RestaurantRoomPostingRequest, db: Sess
     db.commit()
     db.refresh(item)
     return {"status": "Posted", "folio_item_id": item.id, "balance_due": folio.balance_due}
+
+
+@router.post("/folios/{folio_id}/items", status_code=status.HTTP_201_CREATED)
+def add_folio_item(
+    folio_id: UUID,
+    payload: FolioItemCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Add an optional charge to a guest folio and recalculate folio totals."""
+    folio = db.query(HotelFolio).filter(HotelFolio.id == folio_id).first()
+    if not folio:
+        raise HTTPException(status_code=404, detail="Folio not found")
+
+    prop = db.query(HotelProperty).filter(HotelProperty.id == folio.property_id).first()
+    if current_user.tenant_id and prop and prop.tenant_id != current_user.tenant_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this folio")
+
+    amount = payload.amount if payload.amount is not None else round(payload.quantity * payload.unit_price, 2)
+    unit_price = payload.unit_price if payload.unit_price > 0 else (
+        (amount / payload.quantity).quantize(Decimal("0.01")) if payload.quantity > 0 else amount
+    )
+
+    item = HotelFolioItem(
+        folio_id=folio.id,
+        source_module=payload.item_type,
+        item_type=payload.item_type,
+        reference_id=f"OPT-{uuid.uuid4().hex[:8].upper()}",
+        description=payload.description,
+        quantity=payload.quantity,
+        unit_price=unit_price,
+        amount=amount,
+        notes=payload.notes,
+        posted_by=current_user.id,
+    )
+    db.add(item)
+    db.flush()
+
+    total_charges = (
+        db.query(func.coalesce(func.sum(HotelFolioItem.amount), 0))
+        .filter(HotelFolioItem.folio_id == folio.id)
+        .scalar()
+    )
+    folio.total_charges = Decimal(str(total_charges or 0))
+    folio.balance_due = max(
+        Decimal("0.00"),
+        folio.total_charges + Decimal(str(folio.total_taxes or 0)) - Decimal(str(folio.total_payments or 0)),
+    )
+    if folio.balance_due > 0:
+        folio.status = "Open"
+        if folio.reservation:
+            folio.reservation.payment_status = "Partial" if Decimal(str(folio.total_payments or 0)) > 0 else "Pending"
+
+    db.commit()
+    db.refresh(item)
+    db.refresh(folio)
+    return {
+        "item": {
+            "id": str(item.id),
+            "folio_id": str(item.folio_id),
+            "item_type": item.item_type,
+            "source_module": item.source_module,
+            "description": item.description,
+            "quantity": float(item.quantity or 1),
+            "unit_price": float(item.unit_price or 0),
+            "amount": float(item.amount),
+            "notes": item.notes,
+            "posted_at": item.posted_at.isoformat() if item.posted_at else None,
+        },
+        "folio": {
+            "id": str(folio.id),
+            "folio_number": folio.folio_number,
+            "status": folio.status,
+            "total_charges": float(folio.total_charges or 0),
+            "total_taxes": float(folio.total_taxes or 0),
+            "total_payments": float(folio.total_payments or 0),
+            "balance_due": float(folio.balance_due or 0),
+        },
+    }
 
 
 @router.post("/folios/{folio_id}/settle-and-checkout")
