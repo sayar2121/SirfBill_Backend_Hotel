@@ -648,6 +648,9 @@ def create_damage_report(payload: DamageReportCreate, db: Session = Depends(get_
     if payload.charge_to_guest and payload.estimated_cost > 0:
         res, room = _find_active_checked_in_reservation(db, payload.property_id, room_id=payload.room_id, room_number=payload.room_number)
         if res:
+            report.reservation_id = res.id
+            g = db.query(HotelGuest).filter(HotelGuest.id == res.guest_id).first()
+            report.guest_name = g.full_name if g else None
             desc = f"Damage / Missing: {payload.item_name}" + (f" ({payload.description})" if payload.description else "")
             _post_housekeeping_charge_to_folio(
                 db,

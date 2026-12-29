@@ -758,6 +758,8 @@ try:
         conn.execute(sa.text("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS replacement_item_id UUID;"))
         conn.execute(sa.text("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS replacement_qty NUMERIC(12, 3) DEFAULT 0;"))
         conn.execute(sa.text("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS posted_to_folio BOOLEAN DEFAULT FALSE;"))
+        conn.execute(sa.text("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS reservation_id UUID;"))
+        conn.execute(sa.text("ALTER TABLE hotel_housekeeping_damage_reports ADD COLUMN IF NOT EXISTS guest_name VARCHAR(150);"))
 
 except Exception as e:
     print(f"Schema startup migration note: {e}")
