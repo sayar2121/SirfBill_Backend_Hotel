@@ -108,7 +108,10 @@ class DamageReportCreate(BaseModel):
 
 
 class DamageReportStatusUpdate(BaseModel):
-    status: str  # Reported, InProgress, Resolved, ChargedToGuest
+    status: str  # Reported, InProgress, Resolved, ChargedToGuest, Due
+    payment_amount: Optional[Decimal] = Field(default=None, ge=Decimal("0.00"))
+    payment_mode: str = "Cash"
+    reference_no: Optional[str] = None
 
 
 class DamageNoticeEmailRequest(BaseModel):

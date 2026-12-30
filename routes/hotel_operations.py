@@ -817,26 +817,94 @@ def update_damage_report_status(report_id: UUID, payload: DamageReportStatusUpda
     report = db.query(HotelHousekeepingDamageReport).filter(HotelHousekeepingDamageReport.id == report_id).first()
     if not report:
         raise HTTPException(status_code=404, detail="Damage report not found")
-    report.status = payload.status
-    if payload.status == "ChargedToGuest" and not report.posted_to_folio and Decimal(str(report.estimated_cost or 0)) > 0:
+
+    normalized_status = "ChargedToGuest" if payload.status == "Due" else payload.status
+    report.status = normalized_status
+
+    res = None
+    room = None
+    if report.reservation_id:
+        res = db.query(HotelReservation).filter(HotelReservation.id == report.reservation_id).first()
+        if report.room_id:
+            room = db.query(HotelRoom).filter(HotelRoom.id == report.room_id).first()
+    else:
         res, room = _find_active_checked_in_reservation(db, report.property_id, room_id=report.room_id, room_number=report.room_number)
         if res:
-            desc = f"Damage / Missing: {report.item_name}" + (f" ({report.description})" if report.description else "")
-            _post_housekeeping_charge_to_folio(
-                db,
-                report.property_id,
-                res,
-                room,
-                "Damage",
-                desc,
-                Decimal(str(report.estimated_cost)),
-                str(report.id),
-                current_user,
+            report.reservation_id = res.id
+            g = db.query(HotelGuest).filter(HotelGuest.id == res.guest_id).first()
+            report.guest_name = g.full_name if g else None
+
+    if normalized_status == "ChargedToGuest" and not report.posted_to_folio and Decimal(str(report.estimated_cost or 0)) > 0 and res:
+        desc = f"Damage / Missing: {report.item_name}" + (f" ({report.description})" if report.description else "")
+        _post_housekeeping_charge_to_folio(
+            db,
+            report.property_id,
+            res,
+            room,
+            "Damage",
+            desc,
+            Decimal(str(report.estimated_cost)),
+            str(report.id),
+            current_user,
+        )
+        report.posted_to_folio = True
+
+    if payload.payment_amount and payload.payment_amount > 0 and res:
+        from models.hotel_reservation import HotelPayment
+        folio = db.query(HotelFolio).filter(HotelFolio.reservation_id == res.id).first()
+        if folio:
+            db.add(HotelPayment(
+                folio_id=folio.id,
+                amount=payload.payment_amount,
+                mode=payload.payment_mode,
+                reference_no=payload.reference_no,
+                cashier_id=current_user.id,
+            ))
+            folio.total_payments = Decimal(str(folio.total_payments or 0)) + payload.payment_amount
+            folio.balance_due = max(
+                Decimal("0.00"),
+                Decimal(str(folio.total_charges or 0)) + Decimal(str(folio.total_taxes or 0)) - folio.total_payments,
             )
-            report.posted_to_folio = True
+            if folio.balance_due <= 0:
+                folio.status = "Settled"
+                res.payment_status = "Paid"
+
     db.commit()
     db.refresh(report)
-    return report
+
+    folio = db.query(HotelFolio).filter(HotelFolio.reservation_id == res.id).first() if res else None
+    guest = db.query(HotelGuest).filter(HotelGuest.id == res.guest_id).first() if res and res.guest_id else None
+    if folio is not None:
+        balance_due = float(folio.balance_due or 0)
+    elif report.status == "Resolved":
+        balance_due = 0.0
+    else:
+        balance_due = float(report.estimated_cost or 0)
+    is_resolved = report.status == "Resolved" or (folio is not None and Decimal(str(folio.balance_due or 0)) <= 0)
+
+    return {
+        "id": str(report.id),
+        "property_id": str(report.property_id),
+        "room_id": str(report.room_id) if report.room_id else None,
+        "room_number": report.room_number,
+        "reservation_id": str(res.id) if res else (str(report.reservation_id) if report.reservation_id else None),
+        "booking_code": res.booking_code if res else "",
+        "guest_name": report.guest_name or (guest.full_name if guest else ""),
+        "item_name": report.item_name,
+        "description": report.description,
+        "estimated_cost": float(report.estimated_cost or 0),
+        "severity": report.severity,
+        "status": report.status,
+        "charge_to_guest": bool(report.charge_to_guest),
+        "replacement_item_id": str(report.replacement_item_id) if report.replacement_item_id else None,
+        "replacement_qty": float(report.replacement_qty or 0),
+        "posted_to_folio": bool(report.posted_to_folio),
+        "balance_due": balance_due,
+        "payment_status": "Resolved" if is_resolved else "Due",
+        "reported_by": str(report.reported_by) if report.reported_by else None,
+        "created_at": report.created_at.isoformat() if report.created_at else None,
+        "updated_at": report.updated_at.isoformat() if report.updated_at else None,
+    }
 
 
 # --- 2. Room Service ---

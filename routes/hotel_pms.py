@@ -2538,7 +2538,49 @@ def get_guest(
         }
         for r in recent_res
     ]
-    return _get_guest_with_decrypted_docs(guest, metrics=metrics, reservations=reservations_data)
+    res_map = {r.id: r for r in recent_res}
+    res_ids = list(res_map.keys())
+    damage_reports_data = []
+    pending_damage_dues = 0.0
+    if res_ids:
+        from models.hotel_operations import HotelHousekeepingDamageReport
+        folios_map = {
+            f.reservation_id: f
+            for f in db.query(HotelFolio).filter(HotelFolio.reservation_id.in_(res_ids)).all()
+        }
+        dmg_rows = (
+            db.query(HotelHousekeepingDamageReport)
+            .filter(HotelHousekeepingDamageReport.reservation_id.in_(res_ids))
+            .order_by(HotelHousekeepingDamageReport.created_at.desc())
+            .all()
+        )
+        for d in dmg_rows:
+            f = folios_map.get(d.reservation_id)
+            bal = float(f.balance_due or 0) if f is not None else (0.0 if d.status == "Resolved" else float(d.estimated_cost or 0))
+            is_res = d.status == "Resolved" or (f is not None and Decimal(str(f.balance_due or 0)) <= 0)
+            p_status = "Resolved" if is_res else "Due"
+            if p_status == "Due":
+                pending_damage_dues += float(d.estimated_cost or 0)
+            res_obj = res_map.get(d.reservation_id)
+            damage_reports_data.append({
+                "id": str(d.id),
+                "reservation_id": str(d.reservation_id),
+                "booking_code": res_obj.booking_code if res_obj else "",
+                "room_number": d.room_number,
+                "item_name": d.item_name,
+                "description": d.description,
+                "estimated_cost": float(d.estimated_cost or 0),
+                "severity": d.severity,
+                "status": d.status,
+                "payment_status": p_status,
+                "balance_due": bal,
+                "created_at": d.created_at.isoformat() if d.created_at else None,
+            })
+
+    profile = _get_guest_with_decrypted_docs(guest, metrics=metrics, reservations=reservations_data)
+    profile["damage_reports"] = damage_reports_data
+    profile["pending_damage_dues"] = round(pending_damage_dues, 2)
+    return profile
 
 
 @router.patch("/guests/{guest_id}")
