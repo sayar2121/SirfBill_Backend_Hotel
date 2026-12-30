@@ -612,7 +612,84 @@ def update_lost_and_found_status(item_id: UUID, payload: LostAndFoundStatusUpdat
 
 @router.get("/housekeeping/damage-reports")
 def list_damage_reports(property_id: UUID, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    return db.query(HotelHousekeepingDamageReport).filter(HotelHousekeepingDamageReport.property_id == property_id).order_by(HotelHousekeepingDamageReport.created_at.desc()).all()
+    reports = (
+        db.query(HotelHousekeepingDamageReport)
+        .filter(HotelHousekeepingDamageReport.property_id == property_id)
+        .order_by(HotelHousekeepingDamageReport.created_at.desc())
+        .all()
+    )
+    if not reports:
+        return []
+
+    res_ids = {r.reservation_id for r in reports if r.reservation_id}
+    res_map = (
+        {res.id: res for res in db.query(HotelReservation).filter(HotelReservation.id.in_(res_ids)).all()}
+        if res_ids else {}
+    )
+
+    # Fallback lookup for unlinked reports via room_id / room_number
+    room_res_cache: dict[tuple, Optional[HotelReservation]] = {}
+    for r in reports:
+        if not r.reservation_id and (r.room_id or r.room_number):
+            key = (r.room_id, r.room_number)
+            if key not in room_res_cache:
+                found_res, _ = _find_active_checked_in_reservation(db, property_id, room_id=r.room_id, room_number=r.room_number)
+                room_res_cache[key] = found_res
+                if found_res:
+                    res_map[found_res.id] = found_res
+
+    all_res_ids = set(res_map.keys())
+    folio_map = (
+        {f.reservation_id: f for f in db.query(HotelFolio).filter(HotelFolio.reservation_id.in_(all_res_ids)).all()}
+        if all_res_ids else {}
+    )
+    guest_ids = {res.guest_id for res in res_map.values() if res.guest_id}
+    guest_map = (
+        {g.id: g for g in db.query(HotelGuest).filter(HotelGuest.id.in_(guest_ids)).all()}
+        if guest_ids else {}
+    )
+
+    out = []
+    for r in reports:
+        res = res_map.get(r.reservation_id) if r.reservation_id else room_res_cache.get((r.room_id, r.room_number))
+        res_id = res.id if res else r.reservation_id
+        folio = folio_map.get(res_id) if res_id else None
+        guest = guest_map.get(res.guest_id) if res and res.guest_id else None
+
+        if folio is not None:
+            balance_due = float(folio.balance_due or 0)
+        elif r.status == "Resolved":
+            balance_due = 0.0
+        else:
+            balance_due = float(r.estimated_cost or 0)
+
+        is_resolved = r.status == "Resolved" or (folio is not None and Decimal(str(folio.balance_due or 0)) <= 0)
+        payment_status = "Resolved" if is_resolved else "Due"
+
+        out.append({
+            "id": str(r.id),
+            "property_id": str(r.property_id),
+            "room_id": str(r.room_id) if r.room_id else None,
+            "room_number": r.room_number,
+            "reservation_id": str(res_id) if res_id else None,
+            "booking_code": res.booking_code if res else "",
+            "guest_name": r.guest_name or (guest.full_name if guest else ""),
+            "item_name": r.item_name,
+            "description": r.description,
+            "estimated_cost": float(r.estimated_cost or 0),
+            "severity": r.severity,
+            "status": r.status,
+            "charge_to_guest": bool(r.charge_to_guest),
+            "replacement_item_id": str(r.replacement_item_id) if r.replacement_item_id else None,
+            "replacement_qty": float(r.replacement_qty or 0),
+            "posted_to_folio": bool(r.posted_to_folio),
+            "balance_due": balance_due,
+            "payment_status": payment_status,
+            "reported_by": str(r.reported_by) if r.reported_by else None,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        })
+    return out
 
 
 @router.post("/housekeeping/damage-reports", status_code=status.HTTP_201_CREATED)
